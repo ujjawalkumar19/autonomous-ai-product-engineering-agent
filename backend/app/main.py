@@ -206,3 +206,5 @@ from .tool_api import router as tool_router
 app.include_router(tool_router)
 from .investigation_api import router as investigation_router
 app.include_router(investigation_router)
+from .publication_api import router as publication_router
+app.include_router(publication_router)

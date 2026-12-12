@@ -11,6 +11,9 @@ class Settings(BaseSettings):
     embedding_model: str = "text-embedding-3-small"
     sandbox_worker_url: str = ""
     sandbox_worker_token: str = ""
+    github_token: str = ""
+    github_allowed_repository: str = ""
+    github_base_branch: str = "main"
 
 
 settings = Settings()

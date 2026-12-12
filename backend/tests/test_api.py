@@ -520,6 +520,66 @@ def test_interrupted_repair_escalates_without_replaying(client):
         session.close()
 
 
+def test_publication_requires_independent_review_and_persists_result(client, monkeypatch):
+    import difflib
+    import hashlib
+    from app.config import settings
+    from app.models import Investigation, InvestigationEvent
+    engineer = token(client, "org1", "reviewer@example.com")
+    reviewer = token(client, "org1", "a@example.com")
+    issue = client.post("/conversations", headers=reviewer, json={"content": "Incorrect total"}).json()["issue_id"]
+    investigation = client.post(f"/issues/{issue}/investigations", headers=engineer).json()["id"]
+    source, candidate = "old\n", "new\n"
+    diff = "".join(difflib.unified_diff(source.splitlines(keepends=True), candidate.splitlines(keepends=True), fromfile="a/app.py", tofile="b/app.py"))
+    digest = hashlib.sha256(diff.encode()).hexdigest()
+    session = next(app.dependency_overrides[get_db]())
+    try:
+        session.get(User, "u1").role = "admin"
+        session.get(Investigation, investigation).status = "fixture_passed_review"
+        for kind, details in [("tool.completed", {"id": "source", "action": "READ_FILE", "target": "app.py", "exit_code": 0, "output": source}), ("hypothesis.proposed", {"supporting_evidence_ids": ["source"]}), ("repair.authorised", {"actor_id": "u3"}), ("reproduction", {"exit_code": 1, "timed_out": False, "output": "failed"}), ("patch.proposed", {"sha256": digest, "diff": diff, "number": 1, "reasoning": "Hypothesis"}), ("patch.tested", {"sha256": digest, "number": 1, "exit_code": 0, "timed_out": False, "output": "passed"}), ("repair.completed", {"status": "fixture_passed", "sha256": digest, "diff": diff})]:
+            session.add(InvestigationEvent(investigation_id=investigation, event_type=kind, details=details))
+            session.flush()
+        session.commit()
+    finally:
+        session.close()
+    monkeypatch.setattr(settings, "github_allowed_repository", "example/fixture")
+    monkeypatch.setattr(settings, "github_base_branch", "main")
+    monkeypatch.setattr(settings, "github_token", "")
+    base = f"/investigations/{investigation}/publications"
+    publication = client.post(base, headers=engineer).json()["id"]
+    assert client.post(base, headers=engineer).json()["id"] == publication
+    approve = f"{base}/{publication}/approve"
+    assert client.post(approve, headers=engineer, json={"independently_verified": True, "note": "Independent review complete"}).status_code == 403
+    assert client.post(approve, headers=reviewer, json={"independently_verified": False, "note": "Independent review complete"}).status_code == 422
+    assert client.post(approve, headers=reviewer, json={"independently_verified": True, "note": "Independent review complete"}).status_code == 200
+    endpoint = f"{base}/{publication}/publish"
+    assert client.post(endpoint, headers=engineer).json()["error"] == "GITHUB_TOKEN_NOT_CONFIGURED"
+    monkeypatch.setattr(settings, "github_allowed_repository", "other/repo")
+    assert client.post(endpoint, headers=engineer).status_code == 403
+    monkeypatch.setattr(settings, "github_allowed_repository", "example/fixture")
+    monkeypatch.setattr(settings, "github_token", "fake-test-token")
+    from app.github_service import GitHubError
+    class FailingClient:
+        def __init__(self, *_): pass
+        def ref(self, _): raise GitHubError("GitHub API returned HTTP 403")
+        def close(self): pass
+    monkeypatch.setattr("app.publication_api.GitHubClient", FailingClient)
+    assert client.post(endpoint, headers=engineer).json()["status"] == "failed"
+    assert client.get(base, headers=engineer).json()[0]["error"] == "GitHub API returned HTTP 403"
+    class Client:
+        def __init__(self, *_): pass
+        def ref(self, _): return "a" * 40
+        def publish(self, **kwargs):
+            assert kwargs["source"] == source and kwargs["candidate"] == candidate
+            return {"commit_sha": "b" * 40, "pr_number": 9, "pr_url": "https://github.com/example/fixture/pull/9", "pr_state": "open", "pr_merged": False}
+        def close(self): pass
+    monkeypatch.setattr("app.publication_api.GitHubClient", Client)
+    assert client.post(endpoint, headers=engineer).json()["pr_number"] == 9
+    assert client.post(endpoint, headers=engineer).json()["pr_number"] == 9
+    assert client.get(base, headers=engineer).json()[0]["status"] == "published"
+    assert any(n["issue_id"] == issue and "pull request" in n["message"] for n in client.get("/notifications", headers=reviewer).json())
+
+
 def test_duplicate_candidate_is_suggested_not_confirmed(client, monkeypatch):
     from app.classification import ClassificationHypothesis, SearchPlan
     from app.orchestrator import GraphOutput

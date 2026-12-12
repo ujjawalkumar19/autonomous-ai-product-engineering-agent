@@ -23,6 +23,9 @@ services:
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
       SANDBOX_WORKER_URL: ${SANDBOX_WORKER_URL:-}
       SANDBOX_WORKER_TOKEN: ${SANDBOX_WORKER_TOKEN:-}
+      GITHUB_TOKEN: ${GITHUB_TOKEN:-}
+      GITHUB_ALLOWED_REPOSITORY: ${GITHUB_ALLOWED_REPOSITORY:-}
+      GITHUB_BASE_BRANCH: ${GITHUB_BASE_BRANCH:-main}
     depends_on:
       db:
         condition: service_healthy
