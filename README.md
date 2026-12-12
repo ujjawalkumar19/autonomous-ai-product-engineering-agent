@@ -6,7 +6,8 @@ This repository is under construction and is not production-ready.
 
 - Organisation-scoped login, issues, conversations and messages through FastAPI.
 - React conversation interface, initial PostgreSQL migration and Compose configuration.
-- A separately testable prerequisite validator and an experimental LangGraph/LLM extraction graph.
+- A prerequisite validator and experimental LangGraph/LLM extraction graph, callable from the conversation UI as an explicitly initiated, audited workflow run.
+- A small backend tool registry exposing authorised read-only lexical knowledge search with an issue audit event.
 - An initial investigation record and timeline API, a deliberately defective collection fixture, and standalone read-only diagnostic helpers. Investigation execution is not connected to the API.
 - An initial product workspace with structured PRD drafts, version history, manual conflict records, review decisions, and local ticket drafts. AI draft suggestions use the configured LLM and are not automatically saved.
 - Initial issue ownership, state transitions, in-app follow-ups and notifications, human-attested verification, closure and reopening. A worker polls durable follow-up jobs independently of the browser.
@@ -20,7 +21,7 @@ For local backend tests: `python -m venv .venv`, `.venv/bin/pip install -r backe
 
 ## Incomplete
 
-The graph is not connected to the API or UI. Durable LangGraph checkpoints, sourced fact history, correction handling, tool discovery and authorisation, AI decisions and tool audit, full RBAC, rate limiting, evaluation dataset and production security hardening remain to be implemented. The validator is an initial policy, not a complete requirement-gathering engine. No real LLM request, PostgreSQL migration or full Compose journey has been verified. Do not expose this application to untrusted users.
+The graph now has an explicit API/UI entry point. Runs and their decisions are stored, but this is not a durable LangGraph checkpoint: an interrupted run can remain running, and recovery requires a new run. Sourced fact history, correction handling, automatic tool planning, classification, full RBAC, rate limiting, evaluation dataset and production security hardening remain to be implemented. The registry currently supports only lexical knowledge search and is not invoked by the graph. The validator is an initial policy, not a complete requirement-gathering engine. Tests use controlled model outcomes; no real LLM request, PostgreSQL migration or full Compose journey has been verified. Do not expose this application to untrusted users.
 
 Module 2(C) is also incomplete: its diagnostic helpers, planner, fixture-only repair loop and Docker runner are not wired to an agent, and they do not independently authorise access. The runner is not enabled in the application container and its Docker isolation has not been verified. The repair loop keeps a maximum of two attempts, but has not been exercised with a live model or Docker. Approval records and the investigation UI are available; approvals are not yet bound to a stored artifact or enforced by a publishing workflow, and must not be treated as authorisation to publish. GitHub integration, durable graph state and evaluation are not implemented. Module 2(B) does not exist. The collection fixture deliberately includes a failing regression; see [its README](sandbox_collection/README.md).
 

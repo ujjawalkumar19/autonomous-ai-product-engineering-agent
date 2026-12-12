@@ -288,3 +288,48 @@ def test_knowledge_reports_hybrid_unavailable_without_postgres(client):
     assert client.post(f"/knowledge/documents/{doc}/index", headers=staff).status_code == 503
     assert client.get("/knowledge/hybrid-search?q=example", headers=staff).status_code == 503
     assert client.get("/knowledge/search?q=missing", headers=staff).json()["results"] == []
+
+
+def test_orchestrator_persists_real_decision_and_question(client, monkeypatch):
+    from app.orchestrator import GraphOutput
+    requester = token(client, "org1", "a@example.com")
+    other = token(client, "org2", "b@example.com")
+    created = client.post("/conversations", headers=requester, json={"content": "Dashboard is wrong"}).json()
+    cid, issue = created["id"], created["issue_id"]
+    def run(history):
+        assert history[-1]["content"] == "Dashboard is wrong"
+        return GraphOutput(extracted={"action": "investigate", "facts": []}, gaps=[{"key": "affected_component", "status": "missing", "required": True, "priority": 90}], decision="ASK_USER", question_key="affected_component", question="Which dashboard?")
+    monkeypatch.setattr("app.orchestrator.run_gathering", run)
+    assert client.post(f"/conversations/{cid}/workflow-runs", headers=other).status_code == 404
+    result = client.post(f"/conversations/{cid}/workflow-runs", headers=requester).json()
+    assert result["status"] == "completed"
+    assert client.get(f"/conversations/{cid}", headers=requester).json()["messages"][-1]["content"] == "Which dashboard?"
+    assert client.get(f"/issues/{issue}/workflow-runs", headers=requester).json()[0]["outcome"]["decision"] == "ASK_USER"
+    assert any(e["type"] == "workflow.completed" for e in client.get(f"/issues/{issue}/ownership", headers=requester).json()["events"])
+
+
+def test_orchestrator_records_provider_failure_without_assistant_message(client, monkeypatch):
+    requester = token(client, "org1", "a@example.com")
+    created = client.post("/conversations", headers=requester, json={"content": "Issue"}).json()
+    def fail(_history):
+        raise RuntimeError("sensitive provider detail")
+    monkeypatch.setattr("app.orchestrator.run_gathering", fail)
+    result = client.post(f"/conversations/{created['id']}/workflow-runs", headers=requester).json()
+    assert result["status"] == "failed"
+    assert "sensitive provider detail" not in str(result)
+    assert len(client.get(f"/conversations/{created['id']}", headers=requester).json()["messages"]) == 1
+    assert client.get(f"/issues/{created['issue_id']}/workflow-runs", headers=requester).json()[0]["status"] == "failed"
+
+
+def test_authorised_tool_execution_is_scoped_and_audited(client):
+    requester = token(client, "org1", "a@example.com")
+    other = token(client, "org2", "b@example.com")
+    issue = client.post("/conversations", headers=requester, json={"content": "Dashboard"}).json()["issue_id"]
+    path = f"/issues/{issue}/tools/knowledge_search"
+    assert client.post(path, headers=other, json={"arguments": {"query": "dashboard"}}).status_code == 404
+    result = client.post(path, headers=requester, json={"arguments": {"query": "dashboard"}})
+    assert result.status_code == 200 and result.json() == {"mode": "lexical", "results": []}
+    assert client.post(path, headers=requester, json={"arguments": {"query": "x"}}).status_code == 422
+    events = client.get(f"/issues/{issue}/ownership", headers=requester).json()["events"]
+    assert any(e["type"] == "tool.completed" for e in events)
+    assert any(e["type"] == "tool.rejected" for e in events)

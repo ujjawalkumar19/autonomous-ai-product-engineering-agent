@@ -102,6 +102,7 @@ def get_conversation(conversation_id: str, db: DB, user: CurrentUser):
 @app.post("/conversations/{conversation_id}/messages", status_code=201)
 def add_message(conversation_id: str, data: TextInput, db: DB, user: CurrentUser):
     conversation = conversation_for_user(db, user, conversation_id)
+    db.execute(select(Conversation.id).where(Conversation.id == conversation.id).with_for_update()).first()
     message = Message(conversation_id=conversation.id, role="user", content=data.content)
     db.add(message)
     db.add(AuditEvent(organisation_id=user.organisation_id, issue_id=conversation.issue_id, event_type="message.created", details={"actor_id": user.id}))
@@ -194,3 +195,7 @@ from .ownership_api import router as ownership_router
 app.include_router(ownership_router)
 from .knowledge_api import router as knowledge_router
 app.include_router(knowledge_router)
+from .orchestrator_api import router as orchestrator_router
+app.include_router(orchestrator_router)
+from .tool_api import router as tool_router
+app.include_router(tool_router)

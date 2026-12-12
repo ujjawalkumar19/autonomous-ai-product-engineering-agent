@@ -2,7 +2,7 @@
 
 - A modular monolith keeps HTTP, persistence and requirement policy in one backend. The deterministic policy has no dependency on the LLM provider.
 - Organisation IDs are enforced in conversation queries. The current schema and endpoints are an initial foundation; complete RBAC and additional defence-in-depth are outstanding.
-- The LLM graph is experimental and deliberately not connected to user requests until durable state, provenance and safe failure handling are implemented.
+- The experimental LLM graph is invoked only by an explicit user action; successful and failed runs are persisted and audited. It does not yet use durable LangGraph checkpoints or preserve structured fact provenance across runs, and it cannot launch subsequent workflows automatically.
 - Prerequisites describe readiness for a next action, not proof of a root cause. Hypotheses cannot satisfy prerequisites.
 - Investigation tools are currently standalone, read-only helpers and must not be exposed without server-side resource authorisation. Planner proposals cannot execute actions, and must pass a backend allowlist and retry check. There is no autonomous investigation runtime yet.
 - The collection fixture deliberately retains a failing regression test; it is separated from the platform test suite so the failure remains observable.
@@ -14,3 +14,4 @@
 - Follow-up jobs and in-app delivery are committed in a single database transaction; workers use row locking with skip-locked semantics on PostgreSQL. The current scheduler only executes explicitly scheduled reminders, with no autonomous planning or bounded retry policy.
 - Knowledge versions retain source references and a content hash. Revisions return the document to draft and need independent approval; search filters by organisation, visibility, approval and current version. Status is a human assertion rather than verification of a source's truth.
 - The optional PostgreSQL retrieval path combines full-text and vector candidate ranks. Embeddings are provided by a configured external provider and contain sensitive context; indexing is an explicit staff action. The SQL and service integration need live validation, and no agent consumes these results yet.
+- The initial tool registry allows only an authorised read-only lexical knowledge search, with validation and issue audit. It is not yet a general tool executor or model-driven planner.
