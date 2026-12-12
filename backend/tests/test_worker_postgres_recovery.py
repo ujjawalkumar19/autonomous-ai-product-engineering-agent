@@ -35,6 +35,8 @@ def test_controlled_model_repair_attempts_persist(monkeypatch):
                 yield db
         app.dependency_overrides[get_db] = override
         monkeypatch.setattr(settings, "llm_api_key", "controlled-model-test")
+        monkeypatch.setattr(settings, "auto_investigation_target", "collection_fixture")
+        monkeypatch.setattr(settings, "auto_investigation_org_ids", org_id)
         monkeypatch.setattr("app.llm.extract", lambda _: Extraction(action="investigate", facts=[ExtractedFact(key="objective", value="Correct total", kind="claim"), ExtractedFact(key="affected_component", value="Collection dashboard", kind="claim"), ExtractedFact(key="observed_behavior", value="Wrong total", kind="claim")], unknown=[]))
         monkeypatch.setattr("app.classification.plan_search", lambda *_: SearchPlan(query="collection", reason="Find context"))
         monkeypatch.setattr("app.classification.propose", lambda _h, _e, evidence, _c: ClassificationHypothesis(category="bug", explanation="Reported mismatch", supporting_evidence=[evidence[0]["id"]], missing_evidence=["Reproduction"], recommended_action="Investigate", possible_duplicate_ids=[]))
@@ -54,7 +56,7 @@ def test_controlled_model_repair_attempts_persist(monkeypatch):
             created = client.post("/conversations", headers=headers, json={"content": "Collection dashboard has incorrect totals"}).json()
             workflow = client.post(f"/conversations/{created['id']}/workflow-runs", headers=headers).json()
             investigation_id = workflow["outcome"]["classification"]["investigation_id"]
-            analysis = client.post(f"/investigations/{investigation_id}/analyse-fixture", headers=headers)
+            analysis = client.get(f"/investigations/{investigation_id}", headers=headers)
             assert analysis.status_code == 200 and analysis.json()["status"] == "hypothesis_proposed"
             repair = client.post(f"/investigations/{investigation_id}/repair-fixture", headers=headers, json={"reason": "Controlled integration test"})
             assert repair.status_code == 200 and repair.json()["status"] == "fixture_passed_review"

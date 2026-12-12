@@ -46,7 +46,7 @@ def test_postgres_conversation_to_classification(monkeypatch):
             assert client.get(f"/issues/{created['issue_id']}/workflow-runs", headers=headers).json()[0]["status"] == "completed"
             investigation_id = result.json()["outcome"]["classification"]["investigation_id"]
             investigation = client.get(f"/investigations/{investigation_id}", headers=headers).json()
-            assert investigation["status"] == "awaiting_investigation"
+            assert investigation["status"] == "blocked_target"
             assert investigation["events"][0]["details"]["context"]["issue_id"] == created["issue_id"]
             with sessions.begin() as db:
                 actor = db.query(User).filter(User.organisation_id == org_id).one()

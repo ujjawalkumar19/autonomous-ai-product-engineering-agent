@@ -45,10 +45,14 @@ def reproduce_fixture(investigation_id: str, db: DB, user: CurrentUser):
 def analyse_fixture(investigation_id: str, db: DB, user: CurrentUser):
     if user.role not in {"engineer", "admin"}:
         raise HTTPException(403, "Engineer or admin role required")
+    return execute_authorised_fixture(investigation_id, db, user)
+
+
+def execute_authorised_fixture(investigation_id: str, db: DB, user):
     investigation = db.scalar(select(Investigation).where(Investigation.id == investigation_id, Investigation.organisation_id == user.organisation_id).with_for_update())
     if investigation is None:
         raise HTTPException(404, "Investigation not found")
-    if investigation.status not in {"awaiting_investigation", "fixture_test_failed", "sandbox_unavailable", "needs_review"}:
+    if investigation.status not in {"awaiting_investigation", "blocked_target", "fixture_test_failed", "sandbox_unavailable", "needs_review"}:
         raise HTTPException(409, "Investigation cannot start analysis in its current state")
     if not settings.llm_api_key:
         raise HTTPException(409, "LLM_NOT_CONFIGURED")
@@ -60,8 +64,10 @@ def analyse_fixture(investigation_id: str, db: DB, user: CurrentUser):
     messages = db.scalars(select(Message).join(Conversation, Message.conversation_id == Conversation.id).where(Conversation.issue_id == issue.id, Conversation.organisation_id == user.organisation_id, Message.role == "user").order_by(Message.created_at.desc()).limit(10)).all()
     context = "\n".join(m.content[:2000] for m in reversed(messages))
     investigation.status = "analysis_running"
-    db.add(InvestigationEvent(investigation_id=investigation.id, event_type="analysis.started", details={"actor_id": user.id, "target": "collection_test_fixture"}))
+    start_event = InvestigationEvent(investigation_id=investigation.id, event_type="analysis.started", details={"actor_id": user.id, "target": "collection_test_fixture"})
+    db.add(start_event)
     db.commit()
+    started_at = start_event.created_at
     def record(kind, details):
         current = db.scalar(select(Investigation).where(Investigation.id == investigation_id).with_for_update().execution_options(populate_existing=True))
         if current is None or current.status != "analysis_running":
@@ -78,6 +84,8 @@ def analyse_fixture(investigation_id: str, db: DB, user: CurrentUser):
         db.rollback()
         raise HTTPException(409, "Investigation was interrupted; result was not applied")
     investigation.status = result["status"]
+    tool_events = db.scalars(select(InvestigationEvent).where(InvestigationEvent.investigation_id == investigation.id, InvestigationEvent.created_at >= started_at, InvestigationEvent.event_type.in_(["tool.completed", "tool.failed"])).order_by(InvestigationEvent.created_at)).all()
+    result = {**result, "issue_id": issue.id, "investigation_id": investigation.id, "tools_executed": [event.details for event in tool_events], "evidence_kind": "observed_fixture_outputs", "hypothesis_kind": "unverified", "missing_evidence": result.get("hypothesis", {}).get("unresolved_questions", []) if isinstance(result.get("hypothesis"), dict) else [result.get("reason", "Further review required")], "next_action": "Engineer review required"}
     db.add(InvestigationEvent(investigation_id=investigation.id, event_type="analysis.completed", details=result))
     db.add(AuditEvent(organisation_id=user.organisation_id, issue_id=investigation.issue_id, event_type="investigation.analysis_completed", details={"investigation_id": investigation.id, "status": result["status"], "actor_id": user.id}))
     db.commit()

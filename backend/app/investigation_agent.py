@@ -57,7 +57,7 @@ def investigate(context: str, record, *, planner=None, runner=None, hypothesis_f
         record("tool.completed" if result.exit_code is not None else "tool.failed", item)
         evidence.append(item)
         if result.exit_code is None:
-            return {"status": "needs_review", "reason": "Sandbox tool unavailable"}
+            return {"status": "sandbox_unavailable", "reason": "Sandbox tool unavailable"}
     source_ids = {e["id"] for e in evidence if e["action"] in {"READ_FILE", "SEARCH_CODE"} and e["exit_code"] == 0}
     failure_ids = {e["id"] for e in evidence if e["action"] in {"RUN_TESTS", "REPRODUCE_BUG"} and e["exit_code"] == 1}
     if not source_ids or not failure_ids:
