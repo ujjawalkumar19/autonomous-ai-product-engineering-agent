@@ -77,6 +77,7 @@ class Investigation(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
     organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), index=True)
     issue_id: Mapped[str] = mapped_column(ForeignKey("issues.id"), index=True)
+    origin_run_id: Mapped[str | None] = mapped_column(ForeignKey("workflow_runs.id"), unique=True, nullable=True)
     status: Mapped[str] = mapped_column(String(32), default="awaiting_investigation")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 

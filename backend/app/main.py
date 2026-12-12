@@ -120,7 +120,7 @@ def create_investigation(issue_id: str, db: DB, user: CurrentUser):
     investigation = Investigation(organisation_id=user.organisation_id, issue_id=issue.id)
     db.add(investigation)
     db.flush()
-    db.add(InvestigationEvent(investigation_id=investigation.id, event_type="created", details={"actor_id": user.id, "note": "Investigation execution is not yet available."}))
+    db.add(InvestigationEvent(investigation_id=investigation.id, event_type="created", details={"actor_id": user.id, "note": "An engineer can explicitly select the collection test fixture."}))
     db.add(AuditEvent(organisation_id=user.organisation_id, issue_id=issue.id, event_type="investigation.created", details={"actor_id": user.id, "investigation_id": investigation.id}))
     db.commit()
     return {"id": investigation.id, "status": investigation.status}
@@ -131,6 +131,9 @@ def get_investigation(investigation_id: str, db: DB, user: CurrentUser):
     investigation = db.scalar(select(Investigation).where(Investigation.id == investigation_id, Investigation.organisation_id == user.organisation_id))
     if not investigation:
         raise HTTPException(404, "Investigation not found")
+    issue = db.scalar(select(Issue).where(Issue.id == investigation.issue_id, Issue.organisation_id == user.organisation_id))
+    if issue is None or (user.role not in {"engineer", "product_manager", "admin"} and issue.requester_id != user.id):
+        raise HTTPException(404, "Investigation not found")
     events = db.scalars(select(InvestigationEvent).where(InvestigationEvent.investigation_id == investigation.id).order_by(InvestigationEvent.created_at, InvestigationEvent.id)).all()
     approvals = db.scalars(select(InvestigationApproval).where(InvestigationApproval.investigation_id == investigation.id).order_by(InvestigationApproval.created_at)).all()
     return {"id": investigation.id, "issue_id": investigation.issue_id, "status": investigation.status, "events": [{"type": event.event_type, "details": event.details, "created_at": event.created_at} for event in events], "approvals": [{"id": a.id, "action": a.action, "artifact_sha256": a.artifact_sha256, "status": a.status, "comment": a.comment} for a in approvals]}
@@ -140,6 +143,8 @@ def get_investigation(investigation_id: str, db: DB, user: CurrentUser):
 def list_investigations(issue_id: str, db: DB, user: CurrentUser):
     issue = db.scalar(select(Issue).where(Issue.id == issue_id, Issue.organisation_id == user.organisation_id))
     if issue is None:
+        raise HTTPException(404, "Issue not found")
+    if user.role not in {"engineer", "product_manager", "admin"} and issue.requester_id != user.id:
         raise HTTPException(404, "Issue not found")
     rows = db.scalars(select(Investigation).where(Investigation.issue_id == issue.id, Investigation.organisation_id == user.organisation_id).order_by(Investigation.created_at.desc())).all()
     return [{"id": row.id, "status": row.status} for row in rows]
@@ -199,3 +204,5 @@ from .orchestrator_api import router as orchestrator_router
 app.include_router(orchestrator_router)
 from .tool_api import router as tool_router
 app.include_router(tool_router)
+from .investigation_api import router as investigation_router
+app.include_router(investigation_router)

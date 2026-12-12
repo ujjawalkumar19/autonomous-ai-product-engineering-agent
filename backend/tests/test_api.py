@@ -398,6 +398,58 @@ def test_real_graph_to_classification_with_controlled_model_responses(client, mo
     assert result["outcome"]["decision"] == "PROCEED_TO_NEXT_WORKFLOW"
     assert result["outcome"]["classification"]["category"] == "bug"
     assert result["outcome"]["tool_execution"]["status"] == "completed"
+    classification = result["outcome"]["classification"]
+    assert classification["route_status"] == "investigation_created"
+    investigation = client.get(f"/investigations/{classification['investigation_id']}", headers=requester).json()
+    assert investigation["status"] == "awaiting_investigation"
+    assert investigation["events"][0]["details"]["context"]["issue_id"] == request["issue_id"]
+
+
+def test_non_bug_classification_does_not_start_bug_investigation(client, monkeypatch):
+    from app.classification import ClassificationHypothesis, SearchPlan
+    from app.llm import ExtractedFact, Extraction
+    requester = token(client, "org1", "a@example.com")
+    request = client.post("/conversations", headers=requester, json={"content": "Add exports for managers"}).json()
+    monkeypatch.setattr("app.llm.extract", lambda _: Extraction(action="clarify_product_request", facts=[ExtractedFact(key="objective", value="Export reports", kind="claim"), ExtractedFact(key="affected_users", value="Managers", kind="claim"), ExtractedFact(key="desired_outcome", value="Download reports", kind="claim")], unknown=[]))
+    monkeypatch.setattr("app.classification.plan_search", lambda *_: SearchPlan(query="export", reason="Find existing capability"))
+    monkeypatch.setattr("app.classification.propose", lambda _h, _e, evidence, _c: ClassificationHypothesis(category="new_feature", explanation="Requested new capability", supporting_evidence=[evidence[0]["id"]], missing_evidence=[], recommended_action="Product review", possible_duplicate_ids=[]))
+    result = client.post(f"/conversations/{request['id']}/workflow-runs", headers=requester).json()
+    assert result["outcome"]["classification"]["route_status"] == "recommended_not_started"
+    assert client.get(f"/issues/{request['issue_id']}/investigations", headers=requester).json() == []
+
+
+def test_fixture_reproduction_enforces_permissions_and_records_failure(client, monkeypatch):
+    from app.sandbox_runner import SandboxResult
+    requester = token(client, "org1", "a@example.com")
+    engineer = token(client, "org1", "reviewer@example.com")
+    outsider = token(client, "org2", "b@example.com")
+    issue = client.post("/conversations", headers=requester, json={"content": "Collection mismatch"}).json()["issue_id"]
+    investigation = client.post(f"/issues/{issue}/investigations", headers=engineer).json()["id"]
+    endpoint = f"/investigations/{investigation}/fixture-reproduction"
+    assert client.post(endpoint, headers=requester).status_code == 403
+    session = next(app.dependency_overrides[get_db]())
+    try:
+        session.get(User, "u2").role = "engineer"
+        session.commit()
+    finally:
+        session.close()
+    assert client.post(endpoint, headers=outsider).status_code == 404
+    monkeypatch.setattr("app.investigation_api.run_fixture", lambda: SandboxResult(1, "assertion failed", False))
+    response = client.post(endpoint, headers=engineer)
+    assert response.json()["status"] == "fixture_test_failed"
+    assert client.post(endpoint, headers=engineer).status_code == 409
+    events = client.get(f"/investigations/{investigation}", headers=engineer).json()["events"]
+    assert any(e["type"] == "fixture.completed" and e["details"]["output"] == "assertion failed" for e in events)
+
+
+def test_fixture_unavailable_is_not_marked_reproduced(client, monkeypatch):
+    from app.sandbox_runner import SandboxResult
+    engineer = token(client, "org1", "reviewer@example.com")
+    issue = client.post("/conversations", headers=engineer, json={"content": "Bug"}).json()["issue_id"]
+    investigation = client.post(f"/issues/{issue}/investigations", headers=engineer).json()["id"]
+    monkeypatch.setattr("app.investigation_api.run_fixture", lambda: SandboxResult(None, "Docker unavailable", False))
+    response = client.post(f"/investigations/{investigation}/fixture-reproduction", headers=engineer)
+    assert response.json()["status"] == "sandbox_unavailable"
 
 
 def test_duplicate_candidate_is_suggested_not_confirmed(client, monkeypatch):

@@ -43,6 +43,10 @@ def test_postgres_conversation_to_classification(monkeypatch):
             assert result.json()["outcome"]["classification"]["category"] == "bug"
             assert result.json()["outcome"]["tool_execution"]["status"] == "completed"
             assert client.get(f"/issues/{created['issue_id']}/workflow-runs", headers=headers).json()[0]["status"] == "completed"
+            investigation_id = result.json()["outcome"]["classification"]["investigation_id"]
+            investigation = client.get(f"/investigations/{investigation_id}", headers=headers).json()
+            assert investigation["status"] == "awaiting_investigation"
+            assert investigation["events"][0]["details"]["context"]["issue_id"] == created["issue_id"]
     finally:
         app.dependency_overrides.clear()
         transaction.rollback()

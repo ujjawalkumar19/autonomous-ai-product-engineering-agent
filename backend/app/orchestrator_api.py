@@ -4,7 +4,8 @@ from sqlalchemy import select
 
 from . import orchestrator, classification_service
 from .main import DB, CurrentUser
-from .models import AuditEvent, Conversation, Issue, Message, WorkflowRun, now
+from .models import AuditEvent, Conversation, Investigation, InvestigationEvent, Issue, Message, WorkflowRun, now
+from .bug_context import BugContext
 
 router = APIRouter()
 
@@ -52,11 +53,24 @@ def create_run(conversation_id: str, db: DB, user: CurrentUser):
     # Serialise completion against other completions and reject stale results.
     db.execute(select(Conversation.id).where(Conversation.id == conversation.id).with_for_update()).first()
     latest = db.scalar(select(Message.id).where(Message.conversation_id == conversation.id).order_by(Message.created_at.desc(), Message.id.desc()).limit(1))
-    if latest != last_message_id:
+    current_issue = db.scalar(select(Issue).where(Issue.id == issue.id, Issue.organisation_id == user.organisation_id).with_for_update().execution_options(populate_existing=True))
+    if latest != last_message_id or current_issue is None or current_issue.status in {"closed", "resolved"}:
         run.status = "stale"
-        run.outcome = {**run.outcome, "reason": "Conversation changed during analysis; start a new run"}
+        run.outcome = {**run.outcome, "reason": "Conversation or issue state changed during analysis; review before retrying"}
     else:
         run.status = "completed"
+        if outcome.get("classification", {}).get("category") == "bug":
+            # Investigation records can be viewed by the requester; keep potentially
+            # staff-only retrieved text in the authorised source workflow run.
+            classification = outcome["classification"]
+            context = BugContext(issue_id=issue.id, workflow_run_id=run.id, conversation_id=conversation.id, classification={"category": classification["category"], "status": classification["status"]}, extracted={}, evidence=[{"id": e["id"], "kind": e["kind"]} for e in outcome.get("evidence", [])])
+            investigation = Investigation(organisation_id=issue.organisation_id, issue_id=issue.id, origin_run_id=run.id, status="awaiting_investigation")
+            db.add(investigation)
+            db.flush()
+            db.add(InvestigationEvent(investigation_id=investigation.id, event_type="investigation.routed", details={"context": context.model_dump(), "mode": "read_only", "note": "Execution requires an authorised diagnostic target."}))
+            db.add(AuditEvent(organisation_id=issue.organisation_id, issue_id=issue.id, event_type="investigation.routed", details={"run_id": run.id, "investigation_id": investigation.id, "mode": "read_only"}))
+            outcome["classification"]["route_status"] = "investigation_created"
+            outcome["classification"]["investigation_id"] = investigation.id
         run.outcome = outcome
         if outcome["decision"] == "ASK_USER":
             db.add(Message(conversation_id=conversation.id, role="assistant", content=outcome["question"]))
@@ -71,5 +85,8 @@ def list_runs(issue_id: str, db: DB, user: CurrentUser):
     issue = db.scalar(select(Issue).where(Issue.id == issue_id, Issue.organisation_id == user.organisation_id))
     if issue is None or (user.role not in {"engineer", "product_manager", "admin"} and issue.requester_id != user.id):
         raise HTTPException(404, "Issue not found")
-    runs = db.scalars(select(WorkflowRun).where(WorkflowRun.issue_id == issue.id, WorkflowRun.organisation_id == user.organisation_id).order_by(WorkflowRun.created_at.desc()).limit(50)).all()
+    query = select(WorkflowRun).where(WorkflowRun.issue_id == issue.id, WorkflowRun.organisation_id == user.organisation_id)
+    if user.role not in {"engineer", "product_manager", "admin"}:
+        query = query.where(WorkflowRun.requested_by == user.id)
+    runs = db.scalars(query.order_by(WorkflowRun.created_at.desc()).limit(50)).all()
     return [{"id": r.id, "status": r.status, "outcome": r.outcome, "created_at": r.created_at} for r in runs]
