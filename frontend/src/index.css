@@ -1,0 +1,6 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+body { @apply bg-slate-100 text-slate-900; }
+input, textarea { @apply rounded border border-slate-300 p-2; }
+button { @apply rounded bg-indigo-700 px-4 py-2 text-white disabled:opacity-50; }
