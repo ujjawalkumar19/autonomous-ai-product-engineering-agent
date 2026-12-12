@@ -232,3 +232,59 @@ def test_follow_up_is_persistent_deduplicated_and_delivered_once(client):
         session.close()
     assert client.get(path, headers=requester).json()[0]["status"] == "delivered"
     assert [n["message"] for n in client.get("/notifications", headers=requester).json()].count(payload["message"]) == 1
+
+
+def test_knowledge_review_versions_and_organisation_access(client):
+    author = token(client, "org1", "reviewer@example.com")
+    requester = token(client, "org1", "a@example.com")
+    other = token(client, "org2", "b@example.com")
+    session = next(app.dependency_overrides[get_db]())
+    try:
+        session.get(User, "u1").role = "product_manager"
+        session.commit()
+    finally:
+        session.close()
+    content = {"title": "Collection dashboard", "category": "bug", "visibility": "organisation", "content": "Historical mismatch in collection totals", "source_reference": "issue:123"}
+    doc = client.post("/knowledge/documents", headers=author, json=content).json()["id"]
+    assert client.get(f"/knowledge/documents/{doc}", headers=other).status_code == 404
+    assert client.get("/knowledge/search?q=collection", headers=author).json()["results"] == []
+    status = {"expected_version": 1, "status": "approved", "reason": "Reviewed"}
+    assert client.post(f"/knowledge/documents/{doc}/status", headers=author, json=status).status_code == 409
+    assert client.post(f"/knowledge/documents/{doc}/status", headers=requester, json=status).status_code == 200
+    results = client.get("/knowledge/search?q=collection", headers=requester).json()["results"]
+    assert results[0]["source_reference"] == "issue:123"
+    assert client.get("/knowledge/search?q=collection", headers=other).json()["results"] == []
+    revision = {"expected_version": 1, "content": "Updated collection notes", "source_reference": "issue:124", "reason": "New evidence"}
+    assert client.post(f"/knowledge/documents/{doc}/versions", headers=author, json=revision).json()["status"] == "draft"
+    assert client.post(f"/knowledge/documents/{doc}/versions", headers=author, json=revision).status_code == 409
+    assert len(client.get(f"/knowledge/documents/{doc}", headers=author).json()["versions"]) == 2
+    assert client.get("/knowledge/search?q=collection", headers=requester).json()["results"] == []
+
+
+def test_knowledge_staff_visibility_and_feedback_review(client):
+    staff = token(client, "org1", "reviewer@example.com")
+    requester = token(client, "org1", "a@example.com")
+    doc = client.post("/knowledge/documents", headers=staff, json={"title": "Policy", "category": "policy", "visibility": "staff", "content": "Internal restriction", "source_reference": "policy:1"}).json()["id"]
+    assert client.get(f"/knowledge/documents/{doc}", headers=requester).status_code == 404
+    data = {"original_decision": "Allowed", "correction": "Not allowed", "reason": "Policy", "evidence": "policy:1"}
+    feedback = client.post(f"/knowledge/documents/{doc}/feedback", headers=staff, json=data).json()["id"]
+    assert client.post(f"/knowledge/documents/{doc}/feedback/{feedback}/review", headers=staff, json={"decision": "approved"}).status_code == 409
+    assert client.post(f"/knowledge/documents/{doc}/feedback/{feedback}/review", headers=requester, json={"decision": "approved"}).status_code == 403
+    assert client.get("/knowledge/search?q=restriction", headers=requester).json()["results"] == []
+    session = next(app.dependency_overrides[get_db]())
+    try:
+        session.get(User, "u1").role = "product_manager"
+        session.commit()
+    finally:
+        session.close()
+    assert client.post(f"/knowledge/documents/{doc}/feedback/{feedback}/review", headers=requester, json={"decision": "approved"}).status_code == 200
+    assert client.get(f"/knowledge/documents/{doc}", headers=requester).json()["feedback"][0]["status"] == "approved"
+    assert client.post(f"/knowledge/documents/{doc}/feedback/{feedback}/review", headers=requester, json={"decision": "rejected"}).status_code == 409
+
+
+def test_knowledge_reports_hybrid_unavailable_without_postgres(client):
+    staff = token(client, "org1", "reviewer@example.com")
+    doc = client.post("/knowledge/documents", headers=staff, json={"title": "Doc", "category": "documentation", "visibility": "staff", "content": "An example", "source_reference": "doc:1"}).json()["id"]
+    assert client.post(f"/knowledge/documents/{doc}/index", headers=staff).status_code == 503
+    assert client.get("/knowledge/hybrid-search?q=example", headers=staff).status_code == 503
+    assert client.get("/knowledge/search?q=missing", headers=staff).json()["results"] == []

@@ -192,3 +192,5 @@ from .product_api import router as product_router
 app.include_router(product_router)
 from .ownership_api import router as ownership_router
 app.include_router(ownership_router)
+from .knowledge_api import router as knowledge_router
+app.include_router(knowledge_router)
