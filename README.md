@@ -8,6 +8,7 @@ This repository is under construction and is not production-ready.
 - React conversation interface, initial PostgreSQL migration and Compose configuration.
 - A separately testable prerequisite validator and an experimental LangGraph/LLM extraction graph.
 - An initial investigation record and timeline API, a deliberately defective collection fixture, and standalone read-only diagnostic helpers. Investigation execution is not connected to the API.
+- An initial product workspace with structured PRD drafts, version history, manual conflict records, review decisions, and local ticket drafts. AI draft suggestions use the configured LLM and are not automatically saved.
 
 ## Setup
 
@@ -20,3 +21,5 @@ For local backend tests: `python -m venv .venv`, `.venv/bin/pip install -r backe
 The graph is not connected to the API or UI. Durable LangGraph checkpoints, sourced fact history, correction handling, tool discovery and authorisation, AI decisions and tool audit, full RBAC, rate limiting, evaluation dataset and production security hardening remain to be implemented. The validator is an initial policy, not a complete requirement-gathering engine. No real LLM request, PostgreSQL migration or full Compose journey has been verified. Do not expose this application to untrusted users.
 
 Module 2(C) is also incomplete: its diagnostic helpers, planner, fixture-only repair loop and Docker runner are not wired to an agent, and they do not independently authorise access. The runner is not enabled in the application container and its Docker isolation has not been verified. The repair loop keeps a maximum of two attempts, but has not been exercised with a live model or Docker. Approval records and the investigation UI are available; approvals are not yet bound to a stored artifact or enforced by a publishing workflow, and must not be treated as authorisation to publish. GitHub integration, durable graph state and evaluation are not implemented. Module 2(B) does not exist. The collection fixture deliberately includes a failing regression; see [its README](sandbox_collection/README.md).
+
+Module 2(D) is an initial slice, not an autonomous product manager. The UI edits structured JSON; conflict creation and resolution are currently API-only, and detection is manual. The LLM suggestion has not been tested with a live provider. Knowledge retrieval, dynamic clarification, automatic conflict detection, stakeholder-specific approval policy, GitHub issue creation, workflow recovery and evaluation remain unimplemented. Review checks establish field presence, not truth, completeness of reasoning, or acceptance-criteria quality. PostgreSQL concurrency and end-to-end operation have not been verified; the application is not production-ready.

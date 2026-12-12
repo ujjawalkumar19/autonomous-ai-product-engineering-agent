@@ -186,3 +186,7 @@ def decide_approval(investigation_id: str, approval_id: str, data: ApprovalDecis
     db.add(InvestigationEvent(investigation_id=investigation.id, event_type="approval." + data.decision, details={"approval_id": approval_id, "actor_id": user.id, "comment": data.comment}))
     db.commit()
     return {"id": approval_id, "status": data.decision}
+
+
+from .product_api import router as product_router
+app.include_router(product_router)

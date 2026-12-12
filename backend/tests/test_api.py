@@ -96,3 +96,76 @@ def test_approval_requires_separate_authorised_reviewer_and_is_single_use(client
     assert client.post(path, headers=requester, json={"decision": "approved", "comment": "Reviewed"}).status_code == 200
     assert client.post(path, headers=requester, json={"decision": "rejected"}).status_code == 409
     assert client.get(f"/investigations/{investigation}", headers=requester).json()["approvals"][0]["status"] == "approved"
+
+
+def test_product_versions_review_and_tenant_isolation(client):
+    author = token(client, "org1", "a@example.com")
+    reviewer = token(client, "org1", "reviewer@example.com")
+    outsider = token(client, "org2", "b@example.com")
+    issue = client.post("/conversations", headers=author, json={"content": "Improve reporting"}).json()["issue_id"]
+    assert client.post(f"/issues/{issue}/product-documents", headers=author, json={"title": "Report"}).status_code == 403
+    session = next(app.dependency_overrides[get_db]())
+    try:
+        session.get(User, "u1").role = "product_manager"
+        session.get(User, "u3").role = "admin"
+        session.commit()
+    finally:
+        session.close()
+    content = {"title": "Report", "business_problem": "Reports are inaccessible", "stakeholders": ["Managers"], "goals": ["Enable reporting"], "proposed_solution": "Provide access", "alternatives": ["Manual delivery"], "functional_requirements": [{"id": "FR1", "description": "Managers can view reports", "acceptance_criteria": ["Given a manager, when opening reports, then the report appears"]}]}
+    response = client.post(f"/issues/{issue}/product-documents", headers=author, json=content)
+    assert response.status_code == 201
+    doc = response.json()["id"]
+    assert client.get(f"/product-documents/{doc}", headers=outsider).status_code == 404
+    assert client.post(f"/product-documents/{doc}/submit", headers=author).status_code == 200
+    review = {"expected_version": 1, "decision": "approved", "comment": "Reviewed"}
+    assert client.post(f"/product-documents/{doc}/review", headers=author, json=review).status_code == 403
+    assert client.post(f"/product-documents/{doc}/review", headers=reviewer, json=review).status_code == 200
+    assert client.post(f"/product-documents/{doc}/ticket-drafts", headers=author).json()["created"] == 1
+    assert client.post(f"/product-documents/{doc}/ticket-drafts", headers=author).json()["created"] == 0
+    changed = {"expected_version": 1, "change_reason": "Clarified scope", "content": {**content, "title": "Revised report"}}
+    assert client.put(f"/product-documents/{doc}/versions", headers=author, json=changed).json()["status"] == "draft"
+    assert client.put(f"/product-documents/{doc}/versions", headers=author, json=changed).status_code == 409
+    result = client.get(f"/product-documents/{doc}", headers=author).json()
+    assert result["version"] == 2 and len(result["versions"]) == 2
+    assert result["tickets"][0]["status"] == "draft" and result["tickets"][0]["external_url"] is None
+    assert client.post(f"/product-documents/{doc}/ticket-drafts", headers=author).status_code == 409
+    assert any(event["type"] == "review.approved" and event["version"] == 1 for event in result["events"])
+
+
+def test_incomplete_product_document_cannot_enter_review(client):
+    admin = token(client, "org1", "reviewer@example.com")
+    session = next(app.dependency_overrides[get_db]())
+    try:
+        session.get(User, "u3").role = "admin"
+        session.commit()
+    finally:
+        session.close()
+    issue = client.post("/conversations", headers=admin, json={"content": "Improve productivity"}).json()["issue_id"]
+    doc = client.post(f"/issues/{issue}/product-documents", headers=admin, json={"title": "Draft"}).json()["id"]
+    response = client.post(f"/product-documents/{doc}/submit", headers=admin)
+    assert response.status_code == 422
+    assert "business_problem" in response.json()["detail"]["gaps"]
+
+
+def test_stakeholder_conflict_is_preserved_and_blocks_review(client):
+    admin = token(client, "org1", "reviewer@example.com")
+    session = next(app.dependency_overrides[get_db]())
+    try:
+        session.get(User, "u3").role = "admin"
+        session.commit()
+    finally:
+        session.close()
+    issue = client.post("/conversations", headers=admin, json={"content": "Report access"}).json()["issue_id"]
+    content = {"title": "Reports", "business_problem": "Access is unclear", "stakeholders": ["Agents", "Managers"], "goals": ["Clarify access"], "proposed_solution": "Role-based access", "alternatives": ["Manual sharing"], "functional_requirements": [{"id": "F1", "description": "Enforce access", "acceptance_criteria": ["Unauthorised users are denied"]}]}
+    doc = client.post(f"/issues/{issue}/product-documents", headers=admin, json=content).json()["id"]
+    claim = {"section": "Access", "statement_a": "All agents can download", "source_a": "Stakeholder A", "statement_b": "Only managers can download", "source_b": "Stakeholder B", "explanation": "Different access scopes"}
+    conflict = client.post(f"/product-documents/{doc}/conflicts", headers=admin, json=claim).json()["id"]
+    assert "unresolved_conflicts" in client.post(f"/product-documents/{doc}/submit", headers=admin).json()["detail"]["gaps"]
+    assert client.post(f"/product-documents/{doc}/conflicts/{conflict}/resolve", headers=admin, json={"resolution": "Managers only"}).status_code == 200
+    saved = client.get(f"/product-documents/{doc}", headers=admin).json()["conflicts"][0]
+    assert saved["statement_a"] == claim["statement_a"] and saved["statement_b"] == claim["statement_b"]
+    assert saved["resolution"] == "Managers only"
+    assert "conflict_resolution_requires_new_version" in client.post(f"/product-documents/{doc}/submit", headers=admin).json()["detail"]["gaps"]
+    revised = {**content, "proposed_solution": "Only managers may download reports"}
+    assert client.put(f"/product-documents/{doc}/versions", headers=admin, json={"expected_version": 1, "change_reason": "Apply stakeholder decision", "content": revised}).status_code == 201
+    assert client.post(f"/product-documents/{doc}/submit", headers=admin).status_code == 200

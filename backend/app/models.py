@@ -98,3 +98,66 @@ class InvestigationApproval(Base):
     decided_by: Mapped[str | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     comment: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class ProductDocument(Base):
+    __tablename__ = "product_documents"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), index=True)
+    issue_id: Mapped[str] = mapped_column(ForeignKey("issues.id"), index=True)
+    status: Mapped[str] = mapped_column(String(32), default="draft")
+    current_version: Mapped[int] = mapped_column(default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class ProductVersion(Base):
+    __tablename__ = "product_versions"
+    __table_args__ = (UniqueConstraint("document_id", "number"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    document_id: Mapped[str] = mapped_column(ForeignKey("product_documents.id"), index=True)
+    number: Mapped[int] = mapped_column()
+    content: Mapped[dict] = mapped_column(JSON)
+    change_reason: Mapped[str] = mapped_column(Text)
+    author_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class ProductEvent(Base):
+    __tablename__ = "product_events"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    document_id: Mapped[str] = mapped_column(ForeignKey("product_documents.id"), index=True)
+    version: Mapped[int] = mapped_column()
+    event_type: Mapped[str] = mapped_column(String(64))
+    actor_id: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    details: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class ProductConflict(Base):
+    __tablename__ = "product_conflicts"
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    document_id: Mapped[str] = mapped_column(ForeignKey("product_documents.id"), index=True)
+    version: Mapped[int] = mapped_column()
+    section: Mapped[str] = mapped_column(String(200))
+    statement_a: Mapped[str] = mapped_column(Text)
+    source_a: Mapped[str] = mapped_column(String(320))
+    statement_b: Mapped[str] = mapped_column(Text)
+    source_b: Mapped[str] = mapped_column(String(320))
+    explanation: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(16), default="unresolved")
+    resolution: Mapped[str | None] = mapped_column(Text, nullable=True)
+    resolved_by: Mapped[str | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+
+
+class ProductTicket(Base):
+    __tablename__ = "product_tickets"
+    __table_args__ = (UniqueConstraint("document_id", "version", "requirement_id"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    document_id: Mapped[str] = mapped_column(ForeignKey("product_documents.id"), index=True)
+    version: Mapped[int] = mapped_column()
+    requirement_id: Mapped[str] = mapped_column(String(80))
+    title: Mapped[str] = mapped_column(String(200))
+    description: Mapped[str] = mapped_column(Text)
+    acceptance_criteria: Mapped[list] = mapped_column(JSON)
+    status: Mapped[str] = mapped_column(String(32), default="draft")
+    external_url: Mapped[str | None] = mapped_column(String(1000), nullable=True)
