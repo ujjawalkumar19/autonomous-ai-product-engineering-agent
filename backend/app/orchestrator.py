@@ -20,12 +20,16 @@ class GraphOutput(BaseModel):
     decision: str
     question_key: str | None = None
     question: str | None = Field(default=None, max_length=1000)
+    classification: dict[str, Any] | None = None
+    evidence: list[dict[str, Any]] | None = None
+    duplicate_candidates: list[dict[str, Any]] | None = None
+    tool_execution: dict[str, Any] | None = None
 
 
-def run_gathering(history: list[dict[str, str]]) -> GraphOutput:
+def run_gathering(history: list[dict[str, str]], classifier=None) -> GraphOutput:
     if not history or len(history) > 20:
         raise ValueError("Conversation history is empty or too long")
-    result = build_graph().invoke({"history": history})
+    result = build_graph(classifier=classifier).invoke({"history": history})
     output = GraphOutput.model_validate(result)
     if output.decision not in {"ASK_USER", "PROCEED_TO_NEXT_WORKFLOW", "REQUEST_HUMAN_REVIEW"}:
         raise ValueError("Unsupported workflow decision")

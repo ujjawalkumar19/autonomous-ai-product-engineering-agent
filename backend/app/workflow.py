@@ -12,6 +12,10 @@ class State(TypedDict, total=False):
     decision: str
     question_key: str | None
     question: str | None
+    classification: dict[str, Any]
+    evidence: list[dict[str, Any]]
+    duplicate_candidates: list[dict[str, Any]]
+    tool_execution: dict[str, Any]
 
 
 def extract_node(state: State):
@@ -30,13 +34,18 @@ def question_node(state: State):
     return {"question": llm.question(state["history"], state["question_key"]) if state.get("question_key") else None}
 
 
-def build_graph(checkpointer=None):
+def build_graph(checkpointer=None, classifier=None):
     graph = StateGraph(State)
     graph.add_node("extract", extract_node)
     graph.add_node("validate", validate_node)
     graph.add_node("question", question_node)
     graph.add_edge(START, "extract")
     graph.add_edge("extract", "validate")
-    graph.add_edge("validate", "question")
+    if classifier is not None:
+        graph.add_node("classify", lambda state: classifier(state["extracted"]))
+        graph.add_conditional_edges("validate", lambda state: "classify" if state["decision"] == "PROCEED_TO_NEXT_WORKFLOW" else "question", {"classify": "classify", "question": "question"})
+        graph.add_edge("classify", END)
+    else:
+        graph.add_edge("validate", "question")
     graph.add_edge("question", END)
     return graph.compile(checkpointer=checkpointer)

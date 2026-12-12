@@ -2,7 +2,7 @@
 from fastapi import APIRouter, HTTPException
 from sqlalchemy import select
 
-from . import orchestrator
+from . import orchestrator, classification_service
 from .main import DB, CurrentUser
 from .models import AuditEvent, Conversation, Issue, Message, WorkflowRun, now
 
@@ -33,11 +33,19 @@ def create_run(conversation_id: str, db: DB, user: CurrentUser):
     db.add(AuditEvent(organisation_id=user.organisation_id, issue_id=issue.id, event_type="workflow.started", details={"run_id": run.id, "module": "requirement_gathering", "actor_id": user.id}))
     db.commit()
     try:
-        outcome = orchestrator.run_gathering(history).model_dump()
+        sourced_history = [{"id": m.id, "role": m.role, "content": m.content[:4000]} for m in messages if m.role in {"user", "assistant"}]
+        def record_tool(tool):
+            run.outcome = {"tool_execution": tool}
+            run.updated_at = now()
+            db.add(AuditEvent(organisation_id=user.organisation_id, issue_id=issue.id, event_type="tool." + tool["status"], details={"run_id": run.id, "tool": tool["tool"], "duration_ms": tool["duration_ms"], "error_type": tool.get("error_type")}))
+            db.commit()
+        def classify(extraction):
+            return classification_service.classify(db, user, issue, sourced_history, extraction, record_tool=record_tool)
+        outcome = orchestrator.run_gathering(history, classifier=classify).model_dump(exclude_none=True)
     except Exception as exc:
         run.status = "failed"
         run.updated_at = now()
-        run.outcome = {"error": "Requirement gathering failed; retry after checking configuration", "error_type": type(exc).__name__}
+        run.outcome = {**run.outcome, "error": "Workflow failed; retry after checking configuration", "error_type": type(exc).__name__}
         db.add(AuditEvent(organisation_id=user.organisation_id, issue_id=issue.id, event_type="workflow.failed", details={"run_id": run.id, "error_type": type(exc).__name__}))
         db.commit()
         return {"id": run.id, "status": run.status, "outcome": run.outcome}
@@ -46,7 +54,7 @@ def create_run(conversation_id: str, db: DB, user: CurrentUser):
     latest = db.scalar(select(Message.id).where(Message.conversation_id == conversation.id).order_by(Message.created_at.desc(), Message.id.desc()).limit(1))
     if latest != last_message_id:
         run.status = "stale"
-        run.outcome = {"reason": "Conversation changed during analysis; start a new run"}
+        run.outcome = {**run.outcome, "reason": "Conversation changed during analysis; start a new run"}
     else:
         run.status = "completed"
         run.outcome = outcome

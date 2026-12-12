@@ -296,7 +296,7 @@ def test_orchestrator_persists_real_decision_and_question(client, monkeypatch):
     other = token(client, "org2", "b@example.com")
     created = client.post("/conversations", headers=requester, json={"content": "Dashboard is wrong"}).json()
     cid, issue = created["id"], created["issue_id"]
-    def run(history):
+    def run(history, classifier=None):
         assert history[-1]["content"] == "Dashboard is wrong"
         return GraphOutput(extracted={"action": "investigate", "facts": []}, gaps=[{"key": "affected_component", "status": "missing", "required": True, "priority": 90}], decision="ASK_USER", question_key="affected_component", question="Which dashboard?")
     monkeypatch.setattr("app.orchestrator.run_gathering", run)
@@ -311,7 +311,7 @@ def test_orchestrator_persists_real_decision_and_question(client, monkeypatch):
 def test_orchestrator_records_provider_failure_without_assistant_message(client, monkeypatch):
     requester = token(client, "org1", "a@example.com")
     created = client.post("/conversations", headers=requester, json={"content": "Issue"}).json()
-    def fail(_history):
+    def fail(_history, classifier=None):
         raise RuntimeError("sensitive provider detail")
     monkeypatch.setattr("app.orchestrator.run_gathering", fail)
     result = client.post(f"/conversations/{created['id']}/workflow-runs", headers=requester).json()
@@ -333,3 +333,101 @@ def test_authorised_tool_execution_is_scoped_and_audited(client):
     events = client.get(f"/issues/{issue}/ownership", headers=requester).json()["events"]
     assert any(e["type"] == "tool.completed" for e in events)
     assert any(e["type"] == "tool.rejected" for e in events)
+
+
+def test_intent_to_classification_reacts_to_changed_policy_evidence(client, monkeypatch):
+    from app.classification import ClassificationHypothesis, SearchPlan
+    from app.orchestrator import GraphOutput
+    requester = token(client, "org1", "a@example.com")
+    reviewer = token(client, "org1", "reviewer@example.com")
+    session = next(app.dependency_overrides[get_db]())
+    try:
+        session.get(User, "u1").role = "product_manager"
+        session.commit()
+    finally:
+        session.close()
+    policy = client.post("/knowledge/documents", headers=reviewer, json={"title": "Calls policy", "category": "policy", "visibility": "organisation", "content": "Calls after 7 PM are intentionally restricted.", "source_reference": "policy:calling"}).json()["id"]
+    assert client.post(f"/knowledge/documents/{policy}/status", headers=requester, json={"expected_version": 1, "status": "approved", "reason": "Reviewed"}).status_code == 200
+    request = client.post("/conversations", headers=requester, json={"content": "Agents cannot call customers after 7 PM. Please fix this."}).json()
+    monkeypatch.setattr("app.orchestrator.run_gathering", lambda _, classifier: GraphOutput(extracted={"action": "investigate", "facts": []}, gaps=[], decision="PROCEED_TO_NEXT_WORKFLOW", **classifier({"action": "investigate", "facts": []})))
+    monkeypatch.setattr("app.classification.plan_search", lambda *_: SearchPlan(query="Calls", reason="Find relevant policy"))
+    def model(_history, _extraction, evidence, _candidates):
+        policy_evidence = next(item for item in evidence if item["kind"] == "approved_knowledge")
+        category = "operational" if "intentionally restricted" in policy_evidence["content"] else "bug"
+        return ClassificationHypothesis(category=category, explanation="Based on available policy", supporting_evidence=[policy_evidence["id"]], missing_evidence=[], recommended_action="Review evidence", possible_duplicate_ids=[])
+    monkeypatch.setattr("app.classification.propose", model)
+    endpoint = f"/conversations/{request['id']}/workflow-runs"
+    first = client.post(endpoint, headers=requester).json()["outcome"]
+    assert first["classification"]["category"] == "operational"
+    assert first["tool_execution"]["status"] == "completed"
+    assert client.post(f"/knowledge/documents/{policy}/versions", headers=reviewer, json={"expected_version": 1, "content": "Calls after 7 PM are permitted.", "source_reference": "policy:calling", "reason": "Updated policy"}).status_code == 201
+    assert client.post(f"/knowledge/documents/{policy}/status", headers=requester, json={"expected_version": 2, "status": "approved", "reason": "Reviewed"}).status_code == 200
+    second = client.post(endpoint, headers=requester).json()["outcome"]
+    assert second["classification"]["category"] == "bug"
+    runs = client.get(f"/issues/{request['issue_id']}/workflow-runs", headers=requester).json()
+    assert len(runs) == 2 and {r["outcome"]["classification"]["category"] for r in runs} == {"bug", "operational"}
+
+
+def test_tool_failure_is_recorded_and_does_not_fabricate_evidence(client, monkeypatch):
+    from app.classification import ClassificationHypothesis, SearchPlan
+    from app.orchestrator import GraphOutput
+    requester = token(client, "org1", "a@example.com")
+    request = client.post("/conversations", headers=requester, json={"content": "The service is slow"}).json()
+    monkeypatch.setattr("app.orchestrator.run_gathering", lambda _, classifier: GraphOutput(extracted={"action": "investigate", "facts": []}, gaps=[], decision="PROCEED_TO_NEXT_WORKFLOW", **classifier({"action": "investigate", "facts": []})))
+    monkeypatch.setattr("app.classification.plan_search", lambda *_: SearchPlan(query="service", reason="Find evidence"))
+    def fail_tool(*_args, **_kwargs):
+        raise RuntimeError("private failure detail")
+    monkeypatch.setattr("app.classification_service.execute", fail_tool)
+    monkeypatch.setattr("app.classification.propose", lambda _h, _e, evidence, _c: ClassificationHypothesis(category="bug", explanation="User reports slowness", supporting_evidence=[evidence[0]["id"]], missing_evidence=["Independent evidence"], recommended_action="Investigate", possible_duplicate_ids=[]))
+    outcome = client.post(f"/conversations/{request['id']}/workflow-runs", headers=requester).json()["outcome"]
+    assert outcome["tool_execution"]["status"] == "failed" and outcome["tool_execution"]["result"] is None
+    assert outcome["classification"]["status"] == "provisional"
+    assert "private failure detail" not in str(outcome)
+
+
+def test_real_graph_to_classification_with_controlled_model_responses(client, monkeypatch):
+    from app.classification import ClassificationHypothesis, SearchPlan
+    from app.llm import ExtractedFact, Extraction
+    requester = token(client, "org1", "a@example.com")
+    request = client.post("/conversations", headers=requester, json={"content": "Reports dashboard displays empty values."}).json()
+    monkeypatch.setattr("app.llm.extract", lambda _: Extraction(action="investigate", facts=[ExtractedFact(key="objective", value="Restore dashboard", kind="claim"), ExtractedFact(key="affected_component", value="Reports dashboard", kind="claim"), ExtractedFact(key="observed_behavior", value="Empty values", kind="claim")], unknown=[]))
+    monkeypatch.setattr("app.classification.plan_search", lambda *_: SearchPlan(query="dashboard", reason="Find history"))
+    monkeypatch.setattr("app.classification.propose", lambda _h, _e, evidence, _c: ClassificationHypothesis(category="bug", explanation="Reported unexpected dashboard behaviour", supporting_evidence=[evidence[0]["id"]], missing_evidence=["Reproduction"], recommended_action="Investigate", possible_duplicate_ids=[]))
+    result = client.post(f"/conversations/{request['id']}/workflow-runs", headers=requester).json()
+    assert result["status"] == "completed"
+    assert result["outcome"]["decision"] == "PROCEED_TO_NEXT_WORKFLOW"
+    assert result["outcome"]["classification"]["category"] == "bug"
+    assert result["outcome"]["tool_execution"]["status"] == "completed"
+
+
+def test_duplicate_candidate_is_suggested_not_confirmed(client, monkeypatch):
+    from app.classification import ClassificationHypothesis, SearchPlan
+    from app.orchestrator import GraphOutput
+    requester = token(client, "org1", "a@example.com")
+    earlier = client.post("/conversations", headers=requester, json={"content": "Calls are failing"}).json()
+    current = client.post("/conversations", headers=requester, json={"content": "Calls fail for some customers"}).json()
+    monkeypatch.setattr("app.orchestrator.run_gathering", lambda _, classifier: GraphOutput(extracted={"action": "investigate", "facts": []}, gaps=[], decision="PROCEED_TO_NEXT_WORKFLOW", **classifier({"action": "investigate", "facts": []})))
+    monkeypatch.setattr("app.classification.plan_search", lambda *_: SearchPlan(query="Calls", reason="Find related history"))
+    def propose(_history, _extraction, evidence, candidates):
+        assert any(c["id"] == earlier["issue_id"] for c in candidates)
+        return ClassificationHypothesis(category="bug", explanation="Similar report", supporting_evidence=[evidence[0]["id"]], missing_evidence=["Confirm whether causes match"], recommended_action="Compare reports", possible_duplicate_ids=[earlier["issue_id"]])
+    monkeypatch.setattr("app.classification.propose", propose)
+    result = client.post(f"/conversations/{current['id']}/workflow-runs", headers=requester).json()["outcome"]["classification"]
+    assert result["duplicate_status"] == "possible"
+    assert result["possible_duplicate_ids"] == [earlier["issue_id"]]
+
+
+def test_tool_result_survives_classification_failure(client, monkeypatch):
+    from app.classification import SearchPlan
+    from app.orchestrator import GraphOutput
+    requester = token(client, "org1", "a@example.com")
+    request = client.post("/conversations", headers=requester, json={"content": "Dashboard broken"}).json()
+    monkeypatch.setattr("app.orchestrator.run_gathering", lambda _, classifier: GraphOutput(extracted={"action": "investigate", "facts": []}, gaps=[], decision="PROCEED_TO_NEXT_WORKFLOW", **classifier({"action": "investigate", "facts": []})))
+    monkeypatch.setattr("app.classification.plan_search", lambda *_: SearchPlan(query="dashboard", reason="Find evidence"))
+    def fail(*_args):
+        raise RuntimeError("provider unavailable")
+    monkeypatch.setattr("app.classification.propose", fail)
+    run = client.post(f"/conversations/{request['id']}/workflow-runs", headers=requester).json()
+    assert run["status"] == "failed"
+    assert run["outcome"]["tool_execution"]["status"] == "completed"
+    assert run["outcome"]["tool_execution"]["result"] == {"mode": "lexical", "results": []}
