@@ -73,7 +73,7 @@ def conversation_for_user(db: Session, user: User, conversation_id: str) -> Conv
 
 @app.post("/conversations", status_code=201)
 def create_conversation(data: TextInput, db: DB, user: CurrentUser):
-    issue = Issue(organisation_id=user.organisation_id, title=data.content.strip()[:200])
+    issue = Issue(organisation_id=user.organisation_id, title=data.content.strip()[:200], requester_id=user.id)
     db.add(issue)
     db.flush()
     conversation = Conversation(organisation_id=user.organisation_id, issue_id=issue.id)
@@ -190,3 +190,5 @@ def decide_approval(investigation_id: str, approval_id: str, data: ApprovalDecis
 
 from .product_api import router as product_router
 app.include_router(product_router)
+from .ownership_api import router as ownership_router
+app.include_router(ownership_router)

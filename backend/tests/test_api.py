@@ -169,3 +169,66 @@ def test_stakeholder_conflict_is_preserved_and_blocks_review(client):
     revised = {**content, "proposed_solution": "Only managers may download reports"}
     assert client.put(f"/product-documents/{doc}/versions", headers=admin, json={"expected_version": 1, "change_reason": "Apply stakeholder decision", "content": revised}).status_code == 201
     assert client.post(f"/product-documents/{doc}/submit", headers=admin).status_code == 200
+
+
+def test_ownership_requires_verification_and_reopens_without_losing_history(client):
+    requester = token(client, "org1", "a@example.com")
+    engineer = token(client, "org1", "reviewer@example.com")
+    outsider = token(client, "org2", "b@example.com")
+    issue = client.post("/conversations", headers=requester, json={"content": "Dashboard discrepancy"}).json()["issue_id"]
+    assert client.get(f"/issues/{issue}/ownership", headers=outsider).status_code == 404
+    assert client.put(f"/issues/{issue}/owner", headers=engineer, json={"owner_id": "u3"}).status_code == 200
+    assert client.post(f"/issues/{issue}/transitions", headers=requester, json={"status": "in_progress", "reason": "Start"}).status_code == 403
+    assert client.post(f"/issues/{issue}/transitions", headers=engineer, json={"status": "closed", "reason": "PR merged"}).status_code == 409
+    assert client.post(f"/issues/{issue}/transitions", headers=engineer, json={"status": "in_progress", "reason": "Work started"}).status_code == 200
+    assert client.post(f"/issues/{issue}/transitions", headers=engineer, json={"status": "verification_pending", "reason": "Ready to verify"}).status_code == 200
+    assert client.post(f"/issues/{issue}/close", headers=engineer).status_code == 409
+    for kind in ("technical", "business"):
+        assert client.post(f"/issues/{issue}/verification", headers=engineer, json={"kind": kind, "outcome": "passed", "evidence": "Reviewed evidence"}).status_code == 201
+    assert client.post(f"/issues/{issue}/verification", headers=engineer, json={"kind": "requester", "outcome": "resolved", "evidence": "Looks fixed"}).status_code == 403
+    assert client.post(f"/issues/{issue}/close", headers=engineer).status_code == 409
+    assert client.post(f"/issues/{issue}/verification", headers=requester, json={"kind": "requester", "outcome": "resolved", "evidence": "Looks fixed"}).status_code == 201
+    assert client.post(f"/issues/{issue}/close", headers=engineer).json()["status"] == "closed"
+    assert client.post(f"/issues/{issue}/reopen", headers=requester, json={"status": "reopened", "reason": "Problem returned"}).json()["cycle"] == 2
+    state = client.get(f"/issues/{issue}/ownership", headers=requester).json()
+    assert state["status"] == "reopened" and len(state["verifications"]) == 3
+    assert any(event["type"] == "issue.closed" for event in state["events"])
+    assert any(event["type"] == "issue.reopened" for event in state["events"])
+    assert client.get("/notifications", headers=requester).json()
+    assert all(n["issue_id"] == issue for n in client.get("/notifications", headers=engineer).json())
+
+
+def test_failed_verification_reopens_and_invalidates_prior_cycle(client):
+    requester = token(client, "org1", "a@example.com")
+    engineer = token(client, "org1", "reviewer@example.com")
+    issue = client.post("/conversations", headers=requester, json={"content": "Issue"}).json()["issue_id"]
+    for status in ("in_progress", "verification_pending"):
+        assert client.post(f"/issues/{issue}/transitions", headers=engineer, json={"status": status, "reason": "Progress"}).status_code == 200
+    result = client.post(f"/issues/{issue}/verification", headers=requester, json={"kind": "requester", "outcome": "not_resolved", "evidence": "Still wrong"})
+    assert result.json() == {"status": "reopened", "cycle": 2}
+    assert client.post(f"/issues/{issue}/close", headers=engineer).status_code == 409
+
+
+def test_follow_up_is_persistent_deduplicated_and_delivered_once(client):
+    from datetime import timedelta
+    from app.follow_up_worker import process_one
+    from app.models import FollowUpJob, now
+    requester = token(client, "org1", "a@example.com")
+    engineer = token(client, "org1", "reviewer@example.com")
+    issue = client.post("/conversations", headers=requester, json={"content": "Issue"}).json()["issue_id"]
+    payload = {"recipient_id": "u1", "message": "Please provide an update.", "delay_minutes": 1}
+    path = f"/issues/{issue}/follow-ups"
+    created = client.post(path, headers=engineer, json=payload)
+    assert created.status_code == 201
+    assert client.post(path, headers=engineer, json=payload).status_code == 409
+    assert client.post(path, headers=requester, json=payload).status_code == 403
+    session = next(app.dependency_overrides[get_db]())
+    try:
+        session.get(FollowUpJob, created.json()["id"]).due_at = now() - timedelta(minutes=1)
+        session.commit()
+        assert process_one(session) is True
+        assert process_one(session) is False
+    finally:
+        session.close()
+    assert client.get(path, headers=requester).json()[0]["status"] == "delivered"
+    assert [n["message"] for n in client.get("/notifications", headers=requester).json()].count(payload["message"]) == 1

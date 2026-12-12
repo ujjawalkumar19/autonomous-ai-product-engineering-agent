@@ -30,5 +30,14 @@ services:
       - "127.0.0.1:8080:80"
     depends_on:
       - api
+  worker:
+    build: ./backend
+    command: ["python", "-m", "app.follow_up_worker"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://agent:${POSTGRES_PASSWORD}@db:5432/agent
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET}
+    depends_on:
+      api:
+        condition: service_started
 volumes:
   postgres_data:
