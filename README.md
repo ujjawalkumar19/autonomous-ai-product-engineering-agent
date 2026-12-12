@@ -7,6 +7,7 @@ This repository is under construction and is not production-ready.
 - Organisation-scoped login, issues, conversations and messages through FastAPI.
 - React conversation interface, initial PostgreSQL migration and Compose configuration.
 - A separately testable prerequisite validator and an experimental LangGraph/LLM extraction graph.
+- An initial investigation record and timeline API, a deliberately defective collection fixture, and standalone read-only diagnostic helpers. Investigation execution is not connected to the API.
 
 ## Setup
 
@@ -17,3 +18,5 @@ For local backend tests: `python -m venv .venv`, `.venv/bin/pip install -r backe
 ## Incomplete
 
 The graph is not connected to the API or UI. Durable LangGraph checkpoints, sourced fact history, correction handling, tool discovery and authorisation, AI decisions and tool audit, full RBAC, rate limiting, evaluation dataset and production security hardening remain to be implemented. The validator is an initial policy, not a complete requirement-gathering engine. No real LLM request, PostgreSQL migration or full Compose journey has been verified. Do not expose this application to untrusted users.
+
+Module 2(C) is also incomplete: its diagnostic helpers and planner are not wired to an agent, and they do not independently authorise access. Docker-isolated execution, reproduction orchestration, patching, test execution, approvals, GitHub, UI, durable graph state and evaluation are not implemented. Module 2(B) does not exist. The collection fixture deliberately includes a failing regression; see [its README](sandbox_collection/README.md).

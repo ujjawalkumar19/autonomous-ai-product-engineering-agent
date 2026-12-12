@@ -53,3 +53,24 @@ def test_login_and_validation(client):
     assert client.post("/auth/login", json={"organisation_id": "org1", "email": "a@example.com", "password": "wrong"}).status_code == 401
     assert client.get("/conversations").status_code in (401, 403)
     assert client.post("/conversations", headers=token(client, "org1", "a@example.com"), json={"content": ""}).status_code == 422
+
+
+def test_investigation_role_and_organisation_isolation(client):
+    requester = token(client, "org1", "a@example.com")
+    other = token(client, "org2", "b@example.com")
+    issue_id = client.post("/conversations", headers=requester, json={"content": "Numbers are wrong"}).json()["issue_id"]
+    assert client.post(f"/issues/{issue_id}/investigations", headers=requester).status_code == 403
+    # Roles are read from the database on each request, not trusted from the token.
+    override = app.dependency_overrides[get_db]
+    session = next(override())
+    try:
+        session.get(User, "u1").role = "engineer"
+        session.commit()
+    finally:
+        session.close()
+    created = client.post(f"/issues/{issue_id}/investigations", headers=requester)
+    assert created.status_code == 201
+    investigation_id = created.json()["id"]
+    result = client.get(f"/investigations/{investigation_id}", headers=requester)
+    assert result.json()["events"][0]["type"] == "created"
+    assert client.get(f"/investigations/{investigation_id}", headers=other).status_code == 404

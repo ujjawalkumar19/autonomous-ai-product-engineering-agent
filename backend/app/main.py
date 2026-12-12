@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from .config import settings
 from .database import get_db
-from .models import AuditEvent, Conversation, Issue, Message, User
+from .models import AuditEvent, Conversation, Investigation, InvestigationEvent, Issue, Message, User
 
 app = FastAPI(title="Requirement Gathering")
 bearer = HTTPBearer()
@@ -107,3 +107,28 @@ def add_message(conversation_id: str, data: TextInput, db: DB, user: CurrentUser
     db.add(AuditEvent(organisation_id=user.organisation_id, issue_id=conversation.issue_id, event_type="message.created", details={"actor_id": user.id}))
     db.commit()
     return {"id": message.id}
+
+
+@app.post("/issues/{issue_id}/investigations", status_code=201)
+def create_investigation(issue_id: str, db: DB, user: CurrentUser):
+    if user.role not in {"engineer", "admin"}:
+        raise HTTPException(403, "Engineer or admin role required")
+    issue = db.scalar(select(Issue).where(Issue.id == issue_id, Issue.organisation_id == user.organisation_id))
+    if not issue:
+        raise HTTPException(404, "Issue not found")
+    investigation = Investigation(organisation_id=user.organisation_id, issue_id=issue.id)
+    db.add(investigation)
+    db.flush()
+    db.add(InvestigationEvent(investigation_id=investigation.id, event_type="created", details={"actor_id": user.id, "note": "Investigation execution is not yet available."}))
+    db.add(AuditEvent(organisation_id=user.organisation_id, issue_id=issue.id, event_type="investigation.created", details={"actor_id": user.id, "investigation_id": investigation.id}))
+    db.commit()
+    return {"id": investigation.id, "status": investigation.status}
+
+
+@app.get("/investigations/{investigation_id}")
+def get_investigation(investigation_id: str, db: DB, user: CurrentUser):
+    investigation = db.scalar(select(Investigation).where(Investigation.id == investigation_id, Investigation.organisation_id == user.organisation_id))
+    if not investigation:
+        raise HTTPException(404, "Investigation not found")
+    events = db.scalars(select(InvestigationEvent).where(InvestigationEvent.investigation_id == investigation.id).order_by(InvestigationEvent.created_at, InvestigationEvent.id)).all()
+    return {"id": investigation.id, "issue_id": investigation.issue_id, "status": investigation.status, "events": [{"type": event.event_type, "details": event.details, "created_at": event.created_at} for event in events]}
