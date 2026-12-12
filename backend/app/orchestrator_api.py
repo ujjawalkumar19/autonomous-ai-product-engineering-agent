@@ -1,11 +1,13 @@
 """Authenticated and audited execution of the requirement-gathering workflow."""
 from fastapi import APIRouter, HTTPException
 from sqlalchemy import select
+from datetime import timedelta, timezone
 
 from . import orchestrator, classification_service
 from .main import DB, CurrentUser
-from .models import AuditEvent, Conversation, Investigation, InvestigationEvent, Issue, Message, WorkflowRun, now
+from .models import AuditEvent, Conversation, Investigation, InvestigationEvent, Issue, Message, ProductDocument, ProductEvent, ProductVersion, WorkflowRun, now
 from .bug_context import BugContext
+from .product_schema import PRDContent
 
 router = APIRouter()
 
@@ -36,6 +38,10 @@ def create_run(conversation_id: str, db: DB, user: CurrentUser):
     try:
         sourced_history = [{"id": m.id, "role": m.role, "content": m.content[:4000]} for m in messages if m.role in {"user", "assistant"}]
         def record_tool(tool):
+            current = db.scalar(select(WorkflowRun).where(WorkflowRun.id == run.id).with_for_update().execution_options(populate_existing=True))
+            if current is None or current.status != "running":
+                db.rollback()
+                raise RuntimeError("Workflow no longer running")
             run.outcome = {"tool_execution": tool}
             run.updated_at = now()
             db.add(AuditEvent(organisation_id=user.organisation_id, issue_id=issue.id, event_type="tool." + tool["status"], details={"run_id": run.id, "tool": tool["tool"], "duration_ms": tool["duration_ms"], "error_type": tool.get("error_type")}))
@@ -44,6 +50,10 @@ def create_run(conversation_id: str, db: DB, user: CurrentUser):
             return classification_service.classify(db, user, issue, sourced_history, extraction, record_tool=record_tool)
         outcome = orchestrator.run_gathering(history, classifier=classify).model_dump(exclude_none=True)
     except Exception as exc:
+        current = db.scalar(select(WorkflowRun).where(WorkflowRun.id == run.id).with_for_update().execution_options(populate_existing=True))
+        if current is None or current.status != "running":
+            db.rollback()
+            raise HTTPException(409, "Workflow was interrupted; result was not applied")
         run.status = "failed"
         run.updated_at = now()
         run.outcome = {**run.outcome, "error": "Workflow failed; retry after checking configuration", "error_type": type(exc).__name__}
@@ -52,6 +62,10 @@ def create_run(conversation_id: str, db: DB, user: CurrentUser):
         return {"id": run.id, "status": run.status, "outcome": run.outcome}
     # Serialise completion against other completions and reject stale results.
     db.execute(select(Conversation.id).where(Conversation.id == conversation.id).with_for_update()).first()
+    current_run = db.scalar(select(WorkflowRun).where(WorkflowRun.id == run.id).with_for_update().execution_options(populate_existing=True))
+    if current_run is None or current_run.status != "running":
+        db.rollback()
+        raise HTTPException(409, "Workflow was interrupted; result was not applied")
     latest = db.scalar(select(Message.id).where(Message.conversation_id == conversation.id).order_by(Message.created_at.desc(), Message.id.desc()).limit(1))
     current_issue = db.scalar(select(Issue).where(Issue.id == issue.id, Issue.organisation_id == user.organisation_id).with_for_update().execution_options(populate_existing=True))
     if latest != last_message_id or current_issue is None or current_issue.status in {"closed", "resolved"}:
@@ -71,6 +85,18 @@ def create_run(conversation_id: str, db: DB, user: CurrentUser):
             db.add(AuditEvent(organisation_id=issue.organisation_id, issue_id=issue.id, event_type="investigation.routed", details={"run_id": run.id, "investigation_id": investigation.id, "mode": "read_only"}))
             outcome["classification"]["route_status"] = "investigation_created"
             outcome["classification"]["investigation_id"] = investigation.id
+        elif outcome.get("classification", {}).get("category") in {"new_feature", "enhancement"} and user.role in {"product_manager", "admin"}:
+            document = db.scalar(select(ProductDocument).where(ProductDocument.organisation_id == issue.organisation_id, ProductDocument.issue_id == issue.id, ProductDocument.status == "draft").order_by(ProductDocument.created_at.desc()).limit(1))
+            created = document is None
+            if created:
+                document = ProductDocument(organisation_id=issue.organisation_id, issue_id=issue.id)
+                db.add(document)
+                db.flush()
+                db.add(ProductVersion(document_id=document.id, number=1, content=PRDContent(title=issue.title).model_dump(), change_reason="Created from classified issue; details require review", author_id=user.id))
+            db.add(ProductEvent(document_id=document.id, version=document.current_version, event_type="workflow.routed", actor_id=user.id, details={"run_id": run.id}))
+            db.add(AuditEvent(organisation_id=issue.organisation_id, issue_id=issue.id, event_type="product.routed", details={"run_id": run.id, "document_id": document.id}))
+            outcome["classification"]["route_status"] = "draft_created" if created else "existing_draft"
+            outcome["classification"]["document_id"] = document.id
         run.outcome = outcome
         if outcome["decision"] == "ASK_USER":
             db.add(Message(conversation_id=conversation.id, role="assistant", content=outcome["question"]))
@@ -78,6 +104,28 @@ def create_run(conversation_id: str, db: DB, user: CurrentUser):
     db.add(AuditEvent(organisation_id=user.organisation_id, issue_id=issue.id, event_type="workflow." + run.status, details={"run_id": run.id, "decision": run.outcome.get("decision")}))
     db.commit()
     return {"id": run.id, "status": run.status, "outcome": run.outcome}
+
+
+@router.post("/workflow-runs/{run_id}/recover-interrupted")
+def recover_interrupted_run(run_id: str, db: DB, user: CurrentUser):
+    if user.role not in {"engineer", "product_manager", "admin"}:
+        raise HTTPException(403, "Staff role required")
+    run = db.scalar(select(WorkflowRun).where(WorkflowRun.id == run_id, WorkflowRun.organisation_id == user.organisation_id).with_for_update())
+    if run is None:
+        raise HTTPException(404, "Workflow run not found")
+    if run.status != "running":
+        raise HTTPException(409, "Workflow is not running")
+    timestamp = run.updated_at
+    if timestamp.tzinfo is None:
+        timestamp = timestamp.replace(tzinfo=timezone.utc)
+    if timestamp > now() - timedelta(minutes=30):
+        raise HTTPException(409, "Workflow may still be running")
+    run.status = "escalated"
+    run.outcome = {**run.outcome, "reason": "Interrupted workflow requires review; no actions were replayed"}
+    run.updated_at = now()
+    db.add(AuditEvent(organisation_id=user.organisation_id, issue_id=run.issue_id, event_type="workflow.interrupted", details={"run_id": run.id, "actor_id": user.id, "outcome": "escalated"}))
+    db.commit()
+    return {"id": run.id, "status": run.status}
 
 
 @router.get("/issues/{issue_id}/workflow-runs")

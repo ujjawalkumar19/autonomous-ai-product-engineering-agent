@@ -321,6 +321,27 @@ def test_orchestrator_records_provider_failure_without_assistant_message(client,
     assert client.get(f"/issues/{created['issue_id']}/workflow-runs", headers=requester).json()[0]["status"] == "failed"
 
 
+def test_interrupted_workflow_escalates_without_replaying(client):
+    from datetime import timedelta
+    from app.models import WorkflowRun, now
+    requester = token(client, "org1", "a@example.com")
+    engineer = token(client, "org1", "reviewer@example.com")
+    created = client.post("/conversations", headers=requester, json={"content": "Problem"}).json()
+    session = next(app.dependency_overrides[get_db]())
+    try:
+        run = WorkflowRun(organisation_id="org1", issue_id=created["issue_id"], conversation_id=created["id"], requested_by="u1", status="running", outcome={"evidence": "retained"}, updated_at=now() - timedelta(minutes=31))
+        session.add(run); session.commit()
+        endpoint = f"/workflow-runs/{run.id}/recover-interrupted"
+        assert client.post(endpoint, headers=requester).status_code == 403
+        assert client.post(endpoint, headers=engineer).json()["status"] == "escalated"
+        assert client.post(endpoint, headers=engineer).status_code == 409
+        recovered = client.get(f"/issues/{created['issue_id']}/workflow-runs", headers=requester).json()[0]
+        assert recovered["outcome"]["evidence"] == "retained"
+        assert any(e["type"] == "workflow.interrupted" for e in client.get(f"/issues/{created['issue_id']}/ownership", headers=requester).json()["events"])
+    finally:
+        session.close()
+
+
 def test_authorised_tool_execution_is_scoped_and_audited(client):
     requester = token(client, "org1", "a@example.com")
     other = token(client, "org2", "b@example.com")
@@ -416,6 +437,28 @@ def test_non_bug_classification_does_not_start_bug_investigation(client, monkeyp
     result = client.post(f"/conversations/{request['id']}/workflow-runs", headers=requester).json()
     assert result["outcome"]["classification"]["route_status"] == "recommended_not_started"
     assert client.get(f"/issues/{request['issue_id']}/investigations", headers=requester).json() == []
+
+
+def test_product_manager_routes_to_one_reviewable_draft(client, monkeypatch):
+    from app.classification import ClassificationHypothesis, SearchPlan
+    from app.llm import ExtractedFact, Extraction
+    manager = token(client, "org1", "a@example.com")
+    session = next(app.dependency_overrides[get_db]())
+    try:
+        session.get(User, "u1").role = "product_manager"; session.commit()
+    finally:
+        session.close()
+    request = client.post("/conversations", headers=manager, json={"content": "Add exports for managers"}).json()
+    monkeypatch.setattr("app.llm.extract", lambda _: Extraction(action="clarify_product_request", facts=[ExtractedFact(key="objective", value="Export reports", kind="claim"), ExtractedFact(key="affected_users", value="Managers", kind="claim"), ExtractedFact(key="desired_outcome", value="Download reports", kind="claim")], unknown=[]))
+    monkeypatch.setattr("app.classification.plan_search", lambda *_: SearchPlan(query="export", reason="Check knowledge"))
+    monkeypatch.setattr("app.classification.propose", lambda _h, _e, evidence, _c: ClassificationHypothesis(category="enhancement", explanation="Requested improvement", supporting_evidence=[evidence[0]["id"]], missing_evidence=[], recommended_action="Product review", possible_duplicate_ids=[]))
+    endpoint = f"/conversations/{request['id']}/workflow-runs"
+    first = client.post(endpoint, headers=manager).json()["outcome"]["classification"]
+    second = client.post(endpoint, headers=manager).json()["outcome"]["classification"]
+    assert first["route_status"] == "draft_created" and second["route_status"] == "existing_draft"
+    assert first["document_id"] == second["document_id"]
+    draft = client.get(f"/product-documents/{first['document_id']}", headers=manager).json()
+    assert draft["status"] == "draft" and "business_problem" in draft["review_gaps"]
 
 
 def test_fixture_reproduction_enforces_permissions_and_records_failure(client, monkeypatch):

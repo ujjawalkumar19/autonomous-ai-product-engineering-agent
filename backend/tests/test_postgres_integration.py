@@ -9,11 +9,12 @@ pytestmark = pytest.mark.skipif(os.getenv("RUN_POSTGRES_TESTS") != "1", reason="
 
 
 def test_postgres_conversation_to_classification(monkeypatch):
+    from datetime import timedelta
     from app.classification import ClassificationHypothesis, SearchPlan
     from app.database import engine, get_db
     from app.llm import ExtractedFact, Extraction
     from app.main import app, passwords
-    from app.models import Organisation, User
+    from app.models import Organisation, User, WorkflowRun, now
 
     assert engine.dialect.name == "postgresql"
     conn = engine.connect()
@@ -47,6 +48,14 @@ def test_postgres_conversation_to_classification(monkeypatch):
             investigation = client.get(f"/investigations/{investigation_id}", headers=headers).json()
             assert investigation["status"] == "awaiting_investigation"
             assert investigation["events"][0]["details"]["context"]["issue_id"] == created["issue_id"]
+            with sessions.begin() as db:
+                actor = db.query(User).filter(User.organisation_id == org_id).one()
+                actor.role = "admin"
+                interrupted = WorkflowRun(organisation_id=org_id, issue_id=created["issue_id"], conversation_id=created["id"], requested_by=actor.id, status="running", outcome={"saved": "evidence"}, updated_at=now() - timedelta(minutes=31))
+                db.add(interrupted); db.flush(); interrupted_id = interrupted.id
+            assert client.post(f"/workflow-runs/{interrupted_id}/recover-interrupted", headers=headers).json()["status"] == "escalated"
+            assert client.post(f"/workflow-runs/{interrupted_id}/recover-interrupted", headers=headers).status_code == 409
+            assert any(r["id"] == interrupted_id and r["outcome"]["saved"] == "evidence" for r in client.get(f"/issues/{created['issue_id']}/workflow-runs", headers=headers).json())
     finally:
         app.dependency_overrides.clear()
         transaction.rollback()
