@@ -6,3 +6,5 @@
 - Prerequisites describe readiness for a next action, not proof of a root cause. Hypotheses cannot satisfy prerequisites.
 - Investigation tools are currently standalone, read-only helpers and must not be exposed without server-side resource authorisation. Planner proposals cannot execute actions, and must pass a backend allowlist and retry check. There is no autonomous investigation runtime yet.
 - The collection fixture deliberately retains a failing regression test; it is separated from the platform test suite so the failure remains observable.
+- Approval records are immutable after a decision and require a different engineer or admin from the requester. They currently store a supplied digest, not a verified artifact reference, and do not authorise any external action.
+- The experimental repair loop is fixture-specific. Passing its regression test is evidence only, not proof of a safe patch or authorisation to publish. The sandbox has no host mounts or network, but remains unverified with a live Docker daemon and is not exposed through the application.

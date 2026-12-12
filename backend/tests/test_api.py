@@ -19,7 +19,7 @@ def client():
     sessions = sessionmaker(bind=engine, expire_on_commit=False)
     with sessions.begin() as db:
         db.add_all([Organisation(id="org1", name="One"), Organisation(id="org2", name="Two")])
-        db.add_all([User(id="u1", organisation_id="org1", email="a@example.com", password_hash=passwords.hash("long-password"), role="requester"), User(id="u2", organisation_id="org2", email="b@example.com", password_hash=passwords.hash("long-password"), role="requester")])
+        db.add_all([User(id="u1", organisation_id="org1", email="a@example.com", password_hash=passwords.hash("long-password"), role="requester"), User(id="u2", organisation_id="org2", email="b@example.com", password_hash=passwords.hash("long-password"), role="requester"), User(id="u3", organisation_id="org1", email="reviewer@example.com", password_hash=passwords.hash("long-password"), role="engineer")])
     def override():
         with sessions() as db:
             yield db
@@ -74,3 +74,25 @@ def test_investigation_role_and_organisation_isolation(client):
     result = client.get(f"/investigations/{investigation_id}", headers=requester)
     assert result.json()["events"][0]["type"] == "created"
     assert client.get(f"/investigations/{investigation_id}", headers=other).status_code == 404
+
+
+def test_approval_requires_separate_authorised_reviewer_and_is_single_use(client):
+    requester = token(client, "org1", "a@example.com")
+    reviewer = token(client, "org1", "reviewer@example.com")
+    issue = client.post("/conversations", headers=requester, json={"content": "Bug"}).json()["issue_id"]
+    investigation = client.post(f"/issues/{issue}/investigations", headers=reviewer).json()["id"]
+    response = client.post(f"/investigations/{investigation}/approvals", headers=reviewer, json={"action": "publish_pull_request", "artifact_sha256": "a" * 64})
+    approval = response.json()["id"]
+    path = f"/investigations/{investigation}/approvals/{approval}/decision"
+    assert client.post(path, headers=reviewer, json={"decision": "approved"}).status_code == 409
+    assert client.post(path, headers=requester, json={"decision": "approved"}).status_code == 403
+    override = app.dependency_overrides[get_db]
+    session = next(override())
+    try:
+        session.get(User, "u1").role = "admin"
+        session.commit()
+    finally:
+        session.close()
+    assert client.post(path, headers=requester, json={"decision": "approved", "comment": "Reviewed"}).status_code == 200
+    assert client.post(path, headers=requester, json={"decision": "rejected"}).status_code == 409
+    assert client.get(f"/investigations/{investigation}", headers=requester).json()["approvals"][0]["status"] == "approved"

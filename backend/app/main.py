@@ -1,17 +1,17 @@
 from datetime import datetime, timedelta, timezone
-from typing import Annotated
+from typing import Annotated, Literal
 
 import jwt
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, field_validator
 from pwdlib import PasswordHash
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from .config import settings
 from .database import get_db
-from .models import AuditEvent, Conversation, Investigation, InvestigationEvent, Issue, Message, User
+from .models import AuditEvent, Conversation, Investigation, InvestigationApproval, InvestigationEvent, Issue, Message, User
 
 app = FastAPI(title="Requirement Gathering")
 bearer = HTTPBearer()
@@ -131,4 +131,58 @@ def get_investigation(investigation_id: str, db: DB, user: CurrentUser):
     if not investigation:
         raise HTTPException(404, "Investigation not found")
     events = db.scalars(select(InvestigationEvent).where(InvestigationEvent.investigation_id == investigation.id).order_by(InvestigationEvent.created_at, InvestigationEvent.id)).all()
-    return {"id": investigation.id, "issue_id": investigation.issue_id, "status": investigation.status, "events": [{"type": event.event_type, "details": event.details, "created_at": event.created_at} for event in events]}
+    approvals = db.scalars(select(InvestigationApproval).where(InvestigationApproval.investigation_id == investigation.id).order_by(InvestigationApproval.created_at)).all()
+    return {"id": investigation.id, "issue_id": investigation.issue_id, "status": investigation.status, "events": [{"type": event.event_type, "details": event.details, "created_at": event.created_at} for event in events], "approvals": [{"id": a.id, "action": a.action, "artifact_sha256": a.artifact_sha256, "status": a.status, "comment": a.comment} for a in approvals]}
+
+
+@app.get("/issues/{issue_id}/investigations")
+def list_investigations(issue_id: str, db: DB, user: CurrentUser):
+    issue = db.scalar(select(Issue).where(Issue.id == issue_id, Issue.organisation_id == user.organisation_id))
+    if issue is None:
+        raise HTTPException(404, "Issue not found")
+    rows = db.scalars(select(Investigation).where(Investigation.issue_id == issue.id, Investigation.organisation_id == user.organisation_id).order_by(Investigation.created_at.desc())).all()
+    return [{"id": row.id, "status": row.status} for row in rows]
+
+
+class ApprovalRequest(BaseModel):
+    action: Literal["publish_pull_request"]
+    artifact_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class ApprovalDecision(BaseModel):
+    decision: Literal["approved", "rejected"]
+    comment: str = Field(default="", max_length=4000)
+
+
+def scoped_investigation(db: Session, user: User, investigation_id: str) -> Investigation:
+    investigation = db.scalar(select(Investigation).where(Investigation.id == investigation_id, Investigation.organisation_id == user.organisation_id))
+    if investigation is None:
+        raise HTTPException(404, "Investigation not found")
+    return investigation
+
+
+@app.post("/investigations/{investigation_id}/approvals", status_code=201)
+def request_approval(investigation_id: str, data: ApprovalRequest, db: DB, user: CurrentUser):
+    if user.role not in {"engineer", "admin"}:
+        raise HTTPException(403, "Engineer or admin role required")
+    investigation = scoped_investigation(db, user, investigation_id)
+    approval = InvestigationApproval(investigation_id=investigation.id, requested_by=user.id, action=data.action, artifact_sha256=data.artifact_sha256)
+    db.add(approval)
+    db.flush()
+    db.add(InvestigationEvent(investigation_id=investigation.id, event_type="approval.requested", details={"approval_id": approval.id, "actor_id": user.id, "action": data.action, "artifact_sha256": data.artifact_sha256}))
+    db.commit()
+    return {"id": approval.id, "status": approval.status}
+
+
+@app.post("/investigations/{investigation_id}/approvals/{approval_id}/decision")
+def decide_approval(investigation_id: str, approval_id: str, data: ApprovalDecision, db: DB, user: CurrentUser):
+    if user.role not in {"engineer", "admin"}:
+        raise HTTPException(403, "Engineer or admin role required")
+    investigation = scoped_investigation(db, user, investigation_id)
+    result = db.execute(update(InvestigationApproval).where(InvestigationApproval.id == approval_id, InvestigationApproval.investigation_id == investigation.id, InvestigationApproval.status == "pending", InvestigationApproval.requested_by != user.id).values(status=data.decision, decided_by=user.id, comment=data.comment))
+    if result.rowcount != 1:
+        db.rollback()
+        raise HTTPException(409, "Approval is unavailable, already decided, or requested by you")
+    db.add(InvestigationEvent(investigation_id=investigation.id, event_type="approval." + data.decision, details={"approval_id": approval_id, "actor_id": user.id, "comment": data.comment}))
+    db.commit()
+    return {"id": approval_id, "status": data.decision}
