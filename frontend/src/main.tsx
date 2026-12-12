@@ -17,7 +17,7 @@ function App() {
   const [text,setText] = useState(''); const [error,setError] = useState(''); const [busy,setBusy] = useState(false);
   async function request(path:string, init:RequestInit = {}) {
     const res = await fetch('/api'+path, {...init, headers: {'Content-Type':'application/json', ...(token ? {Authorization:`Bearer ${token}`} : {}), ...init.headers}});
-    if (!res.ok) throw new Error(`Request failed (${res.status})`);
+    if (!res.ok) { const body = await res.json().catch(()=>null); const detail = typeof body?.detail === 'string' ? `: ${body.detail}` : ''; throw new Error(`Request failed (${res.status})${detail}`); }
     return res.json();
   }
   async function refresh() { setItems(await request('/conversations')); }

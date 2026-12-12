@@ -452,6 +452,74 @@ def test_fixture_unavailable_is_not_marked_reproduced(client, monkeypatch):
     assert response.json()["status"] == "sandbox_unavailable"
 
 
+def test_fixture_analysis_without_llm_preserves_investigation_state(client, monkeypatch):
+    from app.config import settings
+    engineer = token(client, "org1", "reviewer@example.com")
+    issue = client.post("/conversations", headers=engineer, json={"content": "Bug"}).json()["issue_id"]
+    investigation = client.post(f"/issues/{issue}/investigations", headers=engineer).json()["id"]
+    monkeypatch.setattr(settings, "llm_api_key", "")
+    response = client.post(f"/investigations/{investigation}/analyse-fixture", headers=engineer)
+    assert response.status_code == 409 and response.json()["detail"] == "LLM_NOT_CONFIGURED"
+    assert client.get(f"/investigations/{investigation}", headers=engineer).json()["status"] == "awaiting_investigation"
+
+
+def test_fixture_repair_requires_evidence_and_records_review_only_result(client, monkeypatch):
+    from app.config import settings
+    from app.sandbox_runner import SandboxResult
+    engineer = token(client, "org1", "reviewer@example.com")
+    requester = token(client, "org1", "a@example.com")
+    issue = client.post("/conversations", headers=requester, json={"content": "Incorrect total"}).json()["issue_id"]
+    investigation = client.post(f"/issues/{issue}/investigations", headers=engineer).json()["id"]
+    endpoint = f"/investigations/{investigation}/repair-fixture"
+    assert client.post(endpoint, headers=requester, json={"reason": "Approve"}).status_code == 403
+    assert client.post(endpoint, headers=engineer, json={"reason": "Approve"}).status_code == 409
+    monkeypatch.setattr(settings, "llm_api_key", "controlled-test-key")
+    monkeypatch.setattr(settings, "sandbox_worker_url", "http://test-worker")
+    monkeypatch.setattr(settings, "sandbox_worker_token", "a" * 32)
+    def analysis(_context, record):
+        record("tool.completed", {"id": "source", "action": "READ_FILE", "target": "app.py", "exit_code": 0, "output": "source"})
+        record("tool.completed", {"id": "test", "action": "RUN_TESTS", "target": "", "exit_code": 1, "output": "failed"})
+        hypothesis = {"explanation": "Potential cause", "supporting_evidence_ids": ["source", "test"], "contradictions": [], "unresolved_questions": [], "status": "unverified"}
+        record("hypothesis.proposed", hypothesis)
+        return {"status": "hypothesis_proposed", "hypothesis": hypothesis}
+    monkeypatch.setattr("app.investigation_api.investigation_agent.investigate", analysis)
+    assert client.post(f"/investigations/{investigation}/analyse-fixture", headers=engineer).json()["status"] == "hypothesis_proposed"
+    monkeypatch.setattr("app.investigation_api.run_fixture", lambda *args, **kwargs: SandboxResult(0, "source", False))
+    def controlled_repair(source, evidence, record, runner):
+        record("patch.tested", {"number": 1, "exit_code": 1, "output": "failed"})
+        record("patch.tested", {"number": 2, "exit_code": 0, "output": "passed"})
+        return {"status": "fixture_passed", "sha256": "a" * 64, "diff": "example"}
+    monkeypatch.setattr("app.investigation_api.patch_recovery.repair", controlled_repair)
+    result = client.post(endpoint, headers=engineer, json={"reason": "Reviewed evidence"}).json()
+    assert result["status"] == "fixture_passed_review"
+    assert result["publication"] == "blocked_pending_independent_validation"
+    assert client.post(endpoint, headers=engineer, json={"reason": "Again"}).status_code == 409
+    events = client.get(f"/investigations/{investigation}", headers=engineer).json()["events"]
+    assert len([event for event in events if event["type"] == "patch.tested"]) == 2
+
+
+def test_interrupted_repair_escalates_without_replaying(client):
+    from datetime import timedelta
+    from app.models import Investigation, InvestigationEvent, now
+    engineer = token(client, "org1", "reviewer@example.com")
+    issue = client.post("/conversations", headers=engineer, json={"content": "Bug"}).json()["issue_id"]
+    investigation = client.post(f"/issues/{issue}/investigations", headers=engineer).json()["id"]
+    session = next(app.dependency_overrides[get_db]())
+    try:
+        session.get(Investigation, investigation).status = "repair_running"
+        event = InvestigationEvent(investigation_id=investigation, event_type="repair.authorised", details={}, created_at=now())
+        session.add(event)
+        session.commit()
+        endpoint = f"/investigations/{investigation}/recover-interrupted"
+        assert client.post(endpoint, headers=engineer).status_code == 409
+        event.created_at = now() - timedelta(minutes=31)
+        session.commit()
+        assert client.post(endpoint, headers=engineer).json()["status"] == "escalated"
+        assert client.post(endpoint, headers=engineer).status_code == 409
+    finally:
+        session.close()
+
+
 def test_duplicate_candidate_is_suggested_not_confirmed(client, monkeypatch):
     from app.classification import ClassificationHypothesis, SearchPlan
     from app.orchestrator import GraphOutput

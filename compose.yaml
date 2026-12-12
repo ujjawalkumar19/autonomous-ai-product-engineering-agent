@@ -21,6 +21,8 @@ services:
       LLM_MODEL: ${LLM_MODEL:-gpt-4.1-mini}
       LLM_BASE_URL: ${LLM_BASE_URL:-https://api.openai.com/v1}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-text-embedding-3-small}
+      SANDBOX_WORKER_URL: ${SANDBOX_WORKER_URL:-}
+      SANDBOX_WORKER_TOKEN: ${SANDBOX_WORKER_TOKEN:-}
     depends_on:
       db:
         condition: service_healthy
@@ -41,5 +43,27 @@ services:
     depends_on:
       api:
         condition: service_started
+  sandbox-worker:
+    profiles: ["sandbox"]
+    build:
+      context: .
+      dockerfile: sandbox_worker/Dockerfile
+    environment:
+      SANDBOX_WORKER_TOKEN: ${SANDBOX_WORKER_TOKEN:-}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 64
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=32m
+    healthcheck:
+      test: ["CMD", "python", "-c", "import json,urllib.request; assert json.load(urllib.request.urlopen('http://127.0.0.1:8090/health',timeout=3))['status']=='ready'"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
 volumes:
   postgres_data:

@@ -27,12 +27,13 @@ def generate_candidate(source: str, evidence: str, prior: list[dict]) -> Candida
     return result
 
 
-def repair(source: str, evidence: str, record: Callable[[str, dict], None], *, runner=run_fixture, generator=generate_candidate) -> dict:
+def repair(source: str, evidence: str, record: Callable[[str, dict], None], *, runner=run_fixture, generator=None) -> dict:
     """Run baseline and at most two candidate tests; record each attempt before retrying.
 
     This does not publish, approve, or alter a repository. A passing fixture test
     alone is not sufficient to authorise a pull request.
     """
+    generator = generator or generate_candidate
     baseline = runner(None)
     record("reproduction", asdict(baseline))
     if baseline.exit_code is None:

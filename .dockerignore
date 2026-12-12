@@ -1,0 +1,9 @@
+*
+!backend/
+backend/*
+!backend/app/
+backend/app/*
+!backend/app/sandbox_runner.py
+!sandbox_worker/
+!sandbox_worker/Dockerfile
+!sandbox_worker/server.py

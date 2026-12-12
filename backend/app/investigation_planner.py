@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 from .llm import client
 from .config import settings
 
-Action = Literal["READ_LOGS", "INSPECT_API", "QUERY_DATABASE", "SEARCH_CODE", "READ_FILE", "REPRODUCE_BUG", "RUN_TESTS", "REQUEST_CLARIFICATION", "RECLASSIFY", "ESCALATE"]
+Action = Literal["READ_LOGS", "INSPECT_API", "QUERY_DATABASE", "SEARCH_CODE", "READ_FILE", "REPRODUCE_BUG", "RUN_TESTS", "REQUEST_CLARIFICATION", "RECLASSIFY", "ESCALATE", "CONCLUDE"]
 
 
 class Proposal(BaseModel):
