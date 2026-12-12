@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from .config import settings
 from .database import get_db
-from .models import AuditEvent, Conversation, Investigation, InvestigationApproval, InvestigationEvent, Issue, Message, User
+from .models import AuditEvent, Conversation, Investigation, InvestigationApproval, InvestigationEvent, InvestigationJob, Issue, Message, User
 
 app = FastAPI(title="Requirement Gathering")
 bearer = HTTPBearer()
@@ -136,7 +136,8 @@ def get_investigation(investigation_id: str, db: DB, user: CurrentUser):
         raise HTTPException(404, "Investigation not found")
     events = db.scalars(select(InvestigationEvent).where(InvestigationEvent.investigation_id == investigation.id).order_by(InvestigationEvent.created_at, InvestigationEvent.id)).all()
     approvals = db.scalars(select(InvestigationApproval).where(InvestigationApproval.investigation_id == investigation.id).order_by(InvestigationApproval.created_at)).all()
-    return {"id": investigation.id, "issue_id": investigation.issue_id, "status": investigation.status, "events": [{"type": event.event_type, "details": event.details, "created_at": event.created_at} for event in events], "approvals": [{"id": a.id, "action": a.action, "artifact_sha256": a.artifact_sha256, "status": a.status, "comment": a.comment} for a in approvals]}
+    job = db.scalar(select(InvestigationJob).where(InvestigationJob.investigation_id == investigation.id))
+    return {"id": investigation.id, "issue_id": investigation.issue_id, "status": investigation.status, "job": {"status": job.status, "attempts": job.attempts, "last_error": job.last_error, "due_at": job.due_at} if job else None, "events": [{"type": event.event_type, "details": event.details, "created_at": event.created_at} for event in events], "approvals": [{"id": a.id, "action": a.action, "artifact_sha256": a.artifact_sha256, "status": a.status, "comment": a.comment} for a in approvals]}
 
 
 @app.get("/issues/{issue_id}/investigations")

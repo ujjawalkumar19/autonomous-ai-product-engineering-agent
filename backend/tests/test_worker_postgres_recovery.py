@@ -18,8 +18,9 @@ def test_controlled_model_repair_attempts_persist(monkeypatch):
     from app.investigation_planner import Proposal
     from app.llm import Extraction, ExtractedFact
     from app.main import app, passwords
-    from app.models import Investigation, InvestigationEvent, Organisation, User, now
+    from app.models import Investigation, InvestigationEvent, InvestigationJob, Organisation, User, now
     from app.patch_recovery import Candidate
+    from app.investigation_worker import process_one
 
     assert engine.dialect.name == "postgresql" and settings.sandbox_worker_url
     conn = engine.connect()
@@ -56,6 +57,9 @@ def test_controlled_model_repair_attempts_persist(monkeypatch):
             created = client.post("/conversations", headers=headers, json={"content": "Collection dashboard has incorrect totals"}).json()
             workflow = client.post(f"/conversations/{created['id']}/workflow-runs", headers=headers).json()
             investigation_id = workflow["outcome"]["classification"]["investigation_id"]
+            with sessions() as db:
+                job = db.scalar(select(InvestigationJob).where(InvestigationJob.investigation_id == investigation_id))
+                assert process_one(db, only_job_id=job.id) is True
             analysis = client.get(f"/investigations/{investigation_id}", headers=headers)
             assert analysis.status_code == 200 and analysis.json()["status"] == "hypothesis_proposed"
             repair = client.post(f"/investigations/{investigation_id}/repair-fixture", headers=headers, json={"reason": "Controlled integration test"})
@@ -69,6 +73,15 @@ def test_controlled_model_repair_attempts_persist(monkeypatch):
             assert recovery.status_code == 200 and recovery.json()["status"] == "escalated"
             assert client.post(f"/investigations/{other}/recover-interrupted", headers=headers).status_code == 409
             assert any(e["type"] == "operation.interrupted" for e in client.get(f"/investigations/{other}", headers=headers).json()["events"])
+            abandoned = client.post("/issues/" + created["issue_id"] + "/investigations", headers=headers).json()["id"]
+            with sessions.begin() as db:
+                db.get(Investigation, abandoned).status = "analysis_running"
+                expired = InvestigationJob(investigation_id=abandoned, organisation_id=org_id, requested_by=user_id, status="running", attempts=1, lease_until=now() - timedelta(minutes=1))
+                db.add(expired); db.flush(); expired_id = expired.id
+            with sessions() as db:
+                assert process_one(db, executor=lambda *_: pytest.fail("must not replay"), only_job_id=expired_id)
+                assert db.get(InvestigationJob, expired_id).status == "escalated"
+                assert db.get(Investigation, abandoned).status == "needs_review"
         # Read with a new session after request transactions have committed their savepoints.
         with sessions() as db:
             events = db.scalars(select(InvestigationEvent).where(InvestigationEvent.investigation_id == investigation_id).order_by(InvestigationEvent.created_at)).all()

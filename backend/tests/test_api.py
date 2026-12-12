@@ -342,6 +342,35 @@ def test_interrupted_workflow_escalates_without_replaying(client):
         session.close()
 
 
+def test_background_investigation_retry_and_expired_lease(client, monkeypatch):
+    from datetime import timedelta
+    from app.config import settings
+    from app.investigation_worker import process_one
+    from app.models import Investigation, InvestigationJob, now
+    engineer = token(client, "org1", "reviewer@example.com")
+    issue = client.post("/conversations", headers=engineer, json={"content": "Bug"}).json()["issue_id"]
+    investigation_id = client.post(f"/issues/{issue}/investigations", headers=engineer).json()["id"]
+    monkeypatch.setattr(settings, "auto_investigation_target", "collection_fixture")
+    monkeypatch.setattr(settings, "auto_investigation_org_ids", "org1")
+    session = next(app.dependency_overrides[get_db]())
+    try:
+        job = InvestigationJob(investigation_id=investigation_id, organisation_id="org1", requested_by="u3", status="pending")
+        session.add(job); session.commit()
+        def unavailable(investigation_id, db, user):
+            db.get(Investigation, investigation_id).status = "sandbox_unavailable"; db.commit()
+            return {"status": "sandbox_unavailable", "tools_executed": [{"exit_code": None}]}
+        assert process_one(session, executor=unavailable)
+        session.refresh(job)
+        assert job.status == "pending" and job.attempts == 1
+        job.status = "running"; job.lease_until = now() - timedelta(seconds=1)
+        session.get(Investigation, investigation_id).status = "analysis_running"; session.commit()
+        assert process_one(session, executor=lambda *_: (_ for _ in ()).throw(AssertionError("must not replay")))
+        session.refresh(job)
+        assert job.status == "escalated" and session.get(Investigation, investigation_id).status == "needs_review"
+    finally:
+        session.close()
+
+
 def test_authorised_tool_execution_is_scoped_and_audited(client):
     requester = token(client, "org1", "a@example.com")
     other = token(client, "org2", "b@example.com")
@@ -437,17 +466,22 @@ def test_auto_diagnostics_requires_explicit_org_and_deduplicates(client, monkeyp
     monkeypatch.setattr("app.llm.extract", lambda _: Extraction(action="investigate", facts=[ExtractedFact(key="objective", value="Fix", kind="claim"), ExtractedFact(key="affected_component", value="Dashboard", kind="claim"), ExtractedFact(key="observed_behavior", value="Empty", kind="claim")], unknown=[]))
     monkeypatch.setattr("app.classification.plan_search", lambda *_: SearchPlan(query="dashboard", reason="Find history"))
     monkeypatch.setattr("app.classification.propose", lambda _h, _e, evidence, _c: ClassificationHypothesis(category="bug", explanation="Reported error", supporting_evidence=[evidence[0]["id"]], missing_evidence=[], recommended_action="Investigate", possible_duplicate_ids=[]))
-    calls = []
-    monkeypatch.setattr("app.investigation_api.execute_authorised_fixture", lambda investigation_id, db, user: calls.append(investigation_id))
+    from app.models import InvestigationJob
     endpoint = f"/conversations/{request['id']}/workflow-runs"
     first = client.post(endpoint, headers=requester).json()["outcome"]["classification"]
     second = client.post(endpoint, headers=requester).json()["outcome"]["classification"]
     assert first["route_status"] == "investigation_created" and second["route_status"] == "existing_investigation"
-    assert calls == [first["investigation_id"]] and second["investigation_id"] == first["investigation_id"]
+    session = next(app.dependency_overrides[get_db]())
+    try:
+        jobs = session.query(InvestigationJob).filter_by(investigation_id=first["investigation_id"]).all()
+        assert len(jobs) == 1 and jobs[0].status == "pending"
+    finally:
+        session.close()
+    assert second["investigation_id"] == first["investigation_id"]
     other = token(client, "org2", "b@example.com")
     other_request = client.post("/conversations", headers=other, json={"content": "Dashboard is empty"}).json()
     blocked = client.post(f"/conversations/{other_request['id']}/workflow-runs", headers=other).json()["outcome"]["classification"]
-    assert blocked["route_status"] == "blocked_target" and len(calls) == 1
+    assert blocked["route_status"] == "blocked_target"
 
 
 def test_non_bug_classification_does_not_start_bug_investigation(client, monkeypatch):

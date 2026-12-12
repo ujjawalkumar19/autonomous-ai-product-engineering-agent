@@ -5,7 +5,7 @@ from datetime import timedelta, timezone
 
 from . import orchestrator, classification_service
 from .main import DB, CurrentUser
-from .models import AuditEvent, Conversation, Investigation, InvestigationEvent, Issue, Message, ProductDocument, ProductEvent, ProductVersion, WorkflowRun, now
+from .models import AuditEvent, Conversation, Investigation, InvestigationEvent, InvestigationJob, Issue, Message, ProductDocument, ProductEvent, ProductVersion, WorkflowRun, now
 from .bug_context import BugContext
 from .product_schema import PRDContent
 from .config import settings
@@ -32,7 +32,6 @@ def create_run(conversation_id: str, db: DB, user: CurrentUser):
     last_message_id = messages[-1].id
     history = [{"role": m.role, "content": m.content[:4000]} for m in messages if m.role in {"user", "assistant"}]
     run = WorkflowRun(organisation_id=user.organisation_id, issue_id=issue.id, conversation_id=conversation.id, requested_by=user.id, status="running", outcome={})
-    auto_investigation_id = None
     db.add(run)
     db.flush()
     db.add(AuditEvent(organisation_id=user.organisation_id, issue_id=issue.id, event_type="workflow.started", details={"run_id": run.id, "module": "requirement_gathering", "actor_id": user.id}))
@@ -90,7 +89,8 @@ def create_run(conversation_id: str, db: DB, user: CurrentUser):
                 db.add(InvestigationEvent(investigation_id=investigation.id, event_type="investigation.routed", details={"context": context.model_dump(), "mode": "read_only", "note": "Authorised fixture selected" if authorised else "No authorised diagnostic target configured"}))
                 db.add(AuditEvent(organisation_id=issue.organisation_id, issue_id=issue.id, event_type="investigation.routed", details={"run_id": run.id, "investigation_id": investigation.id, "mode": "read_only", "status": investigation.status}))
                 if authorised:
-                    auto_investigation_id = investigation.id
+                    db.add(InvestigationJob(investigation_id=investigation.id, organisation_id=issue.organisation_id, requested_by=user.id, status="pending"))
+                    db.add(InvestigationEvent(investigation_id=investigation.id, event_type="investigation.queued", details={"target": "collection_fixture"}))
                 outcome["classification"]["route_status"] = "investigation_created" if authorised else "blocked_target"
             else:
                 outcome["classification"]["route_status"] = "existing_investigation"
@@ -113,19 +113,6 @@ def create_run(conversation_id: str, db: DB, user: CurrentUser):
     run.updated_at = now()
     db.add(AuditEvent(organisation_id=user.organisation_id, issue_id=issue.id, event_type="workflow." + run.status, details={"run_id": run.id, "decision": run.outcome.get("decision")}))
     db.commit()
-    if auto_investigation_id:
-        from .investigation_api import execute_authorised_fixture
-        try:
-            execute_authorised_fixture(auto_investigation_id, db, user)
-        except Exception as exc:
-            db.rollback()
-            current = db.scalar(select(Investigation).where(Investigation.id == auto_investigation_id).with_for_update())
-            if current and current.status == "awaiting_investigation":
-                current.status = "blocked_target"
-                reason = str(exc.detail) if isinstance(exc, HTTPException) else "Automatic investigation failed"
-                db.add(InvestigationEvent(investigation_id=current.id, event_type="investigation.blocked", details={"reason": reason, "next_action": "Review target, worker and model configuration"}))
-                db.add(AuditEvent(organisation_id=user.organisation_id, issue_id=issue.id, event_type="investigation.blocked", details={"investigation_id": current.id, "reason": reason}))
-                db.commit()
     return {"id": run.id, "status": run.status, "outcome": run.outcome}
 
 

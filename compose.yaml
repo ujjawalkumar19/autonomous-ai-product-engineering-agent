@@ -48,6 +48,22 @@ services:
     depends_on:
       api:
         condition: service_started
+  investigation-worker:
+    build: ./backend
+    command: ["python", "-m", "app.investigation_worker"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://agent:${POSTGRES_PASSWORD}@db:5432/agent
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MODEL: ${LLM_MODEL:-gpt-4.1-mini}
+      LLM_BASE_URL: ${LLM_BASE_URL:-https://api.openai.com/v1}
+      SANDBOX_WORKER_URL: ${SANDBOX_WORKER_URL:-}
+      SANDBOX_WORKER_TOKEN: ${SANDBOX_WORKER_TOKEN:-}
+      AUTO_INVESTIGATION_TARGET: ${AUTO_INVESTIGATION_TARGET:-}
+      AUTO_INVESTIGATION_ORG_IDS: ${AUTO_INVESTIGATION_ORG_IDS:-}
+    depends_on:
+      api:
+        condition: service_started
   sandbox-worker:
     profiles: ["sandbox"]
     build:
