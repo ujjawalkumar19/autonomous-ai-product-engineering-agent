@@ -32,6 +32,7 @@ def create_run(conversation_id: str, db: DB, user: CurrentUser):
     last_message_id = messages[-1].id
     history = [{"role": m.role, "content": m.content[:4000]} for m in messages if m.role in {"user", "assistant"}]
     run = WorkflowRun(organisation_id=user.organisation_id, issue_id=issue.id, conversation_id=conversation.id, requested_by=user.id, status="running", outcome={})
+    product_to_generate = None
     db.add(run)
     db.flush()
     db.add(AuditEvent(organisation_id=user.organisation_id, issue_id=issue.id, event_type="workflow.started", details={"run_id": run.id, "module": "requirement_gathering", "actor_id": user.id}))
@@ -103,6 +104,7 @@ def create_run(conversation_id: str, db: DB, user: CurrentUser):
                 db.add(document)
                 db.flush()
                 db.add(ProductVersion(document_id=document.id, number=1, content=PRDContent(title=issue.title).model_dump(), change_reason="Created from classified issue; details require review", author_id=user.id))
+                product_to_generate = document.id
             db.add(ProductEvent(document_id=document.id, version=document.current_version, event_type="workflow.routed", actor_id=user.id, details={"run_id": run.id}))
             db.add(AuditEvent(organisation_id=issue.organisation_id, issue_id=issue.id, event_type="product.routed", details={"run_id": run.id, "document_id": document.id}))
             outcome["classification"]["route_status"] = "draft_created" if created else "existing_draft"
@@ -113,6 +115,17 @@ def create_run(conversation_id: str, db: DB, user: CurrentUser):
     run.updated_at = now()
     db.add(AuditEvent(organisation_id=user.organisation_id, issue_id=issue.id, event_type="workflow." + run.status, details={"run_id": run.id, "decision": run.outcome.get("decision")}))
     db.commit()
+    if product_to_generate:
+        from .product_api import GenerateDraftInput, generate_product_draft
+        try:
+            generated = generate_product_draft(product_to_generate, GenerateDraftInput(expected_version=1), db, user)
+            run.outcome = {**run.outcome, "product_generation": {"status": "draft_generated", "document_id": product_to_generate, "version": generated["version"]}}
+        except Exception as exc:
+            db.rollback()
+            reason = str(exc.detail) if isinstance(exc, HTTPException) else "Draft generation failed"
+            run.outcome = {**run.outcome, "product_generation": {"status": "blocked", "document_id": product_to_generate, "reason": reason}}
+        db.add(AuditEvent(organisation_id=user.organisation_id, issue_id=issue.id, event_type="product.generation_" + run.outcome["product_generation"]["status"], details={"run_id": run.id, "document_id": product_to_generate}))
+        db.commit()
     return {"id": run.id, "status": run.status, "outcome": run.outcome}
 
 

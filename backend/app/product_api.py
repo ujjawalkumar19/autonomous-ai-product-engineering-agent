@@ -252,3 +252,26 @@ def suggest_draft(issue_id: str, db: DB, user: CurrentUser):
     except Exception:
         raise HTTPException(503, "Draft generation unavailable; check the configured model provider")
     return {"content": parsed.model_dump(), "review_gaps": review_gaps(parsed), "notice": "AI-generated suggestion; verify all claims and alternatives before saving."}
+
+
+class GenerateDraftInput(BaseModel):
+    expected_version: int = Field(ge=1)
+
+
+@router.post("/product-documents/{document_id}/generate-draft", status_code=201)
+def generate_product_draft(document_id: str, data: GenerateDraftInput, db: DB, user: CurrentUser):
+    """Persist an AI suggestion as a new draft, never as an approval."""
+    editor(user)
+    doc = document_for(db, user, document_id)
+    if doc.status not in {"draft", "changes_requested"} or doc.current_version != data.expected_version:
+        raise HTTPException(409, "Draft changed or is not editable")
+    suggestion = suggest_draft(doc.issue_id, db, user)
+    new_number = data.expected_version + 1
+    changed = db.execute(update(ProductDocument).where(ProductDocument.id == doc.id, ProductDocument.current_version == data.expected_version, ProductDocument.status.in_(["draft", "changes_requested"])).values(current_version=new_number, status="draft"))
+    if changed.rowcount != 1:
+        db.rollback()
+        raise HTTPException(409, "Draft changed during generation")
+    db.add(ProductVersion(document_id=doc.id, number=new_number, content=suggestion["content"], change_reason="AI-generated suggestion; human review required", author_id=user.id))
+    db.add(ProductEvent(document_id=doc.id, version=new_number, event_type="draft.generated", actor_id=user.id, details={"review_gaps": suggestion["review_gaps"], "status": "unverified"}))
+    db.commit()
+    return {"id": doc.id, "version": new_number, "status": "draft", "review_gaps": suggestion["review_gaps"]}
