@@ -27,11 +27,28 @@ def test_approved_evidence_comparison_is_audited_and_tenant_scoped(client):
         assert result.status_code == 201, result.text
         assert result.json()["outcome"] == "configuration_mismatch"
         assert result.json()["evidence_status"] == "staff_attested_not_independently_verified"
+        assert result.json()["classification_revision"]["category"] == "operational"
+        assert result.json()["classification_revision"]["status"] == "provisional"
+        mismatch_revision = session.scalar(select(AuditEvent).where(AuditEvent.issue_id == issue, AuditEvent.event_type == "classification.revision_proposed"))
+        assert mismatch_revision.details["comparison_id"]
         assert client.get(path, headers=requester).status_code == 403
         history = client.get(path, headers=engineer)
         assert history.status_code == 200
         assert len(history.json()) == 1 and history.json()[0]["outcome"] == "configuration_mismatch"
         event = session.scalar(select(AuditEvent).where(AuditEvent.issue_id == issue, AuditEvent.event_type == "operational.compared"))
         assert event.details["policy_version"] == 1
+        config = session.scalar(select(KnowledgeVersion).where(KnowledgeVersion.document_id == "config"))
+        config.content = json.dumps({"cutoff": "19:00"})
+        session.commit()
+        intentional = client.post(path, headers=engineer, json={**payload, "observed_cutoff": "19:00"}).json()
+        assert intentional["outcome"] == "intentional_restriction"
+        assert intentional["classification_revision"]["category"] == "operational"
+        policy = session.scalar(select(KnowledgeVersion).where(KnowledgeVersion.document_id == "policy"))
+        policy.content = config.content = json.dumps({"cutoff": "21:00"})
+        session.commit()
+        bug = client.post(path, headers=engineer, json={**payload, "observed_cutoff": "19:00"}).json()
+        assert bug["outcome"] == "potential_bug"
+        assert bug["classification_revision"]["category"] == "bug"
+        assert bug["classification_revision"]["status"] == "provisional"
     finally:
         session.close()

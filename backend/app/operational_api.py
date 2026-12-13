@@ -5,7 +5,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy import select
 from .main import DB, CurrentUser
-from .models import AuditEvent, Issue, KnowledgeDocument, KnowledgeVersion
+from .models import AuditEvent, Issue, KnowledgeDocument, KnowledgeVersion, WorkflowRun
 from .operational_comparison import RestrictionEvidence, compare_restrictions
 
 router = APIRouter()
@@ -60,7 +60,14 @@ def compare(issue_id: str, data: ComparisonInput, db: DB, user: CurrentUser):
         result = compare_restrictions(RestrictionEvidence(policy_cutoff=policy, configuration_cutoff=config, observed_cutoff=data.observed_cutoff))
     except ValidationError:
         raise HTTPException(422, "Invalid time evidence")
-    details = {**result.model_dump(), "actor_id": user.id, "policy_document_id": data.policy_document_id, "policy_version": policy_version.number, "configuration_document_id": data.configuration_document_id, "configuration_version": config_version.number, "observed_cutoff": data.observed_cutoff.isoformat(), "observation_reference": data.observation_reference, "evidence_status": "staff_attested_not_independently_verified"}
-    db.add(AuditEvent(organisation_id=user.organisation_id, issue_id=issue.id, event_type="operational.compared", details=details))
+    details = {**result.model_dump(), "actor_id": user.id, "policy_document_id": data.policy_document_id, "policy_version": policy_version.number, "policy_cutoff": policy.isoformat(), "configuration_document_id": data.configuration_document_id, "configuration_version": config_version.number, "configuration_cutoff": config.isoformat(), "observed_cutoff": data.observed_cutoff.isoformat(), "observation_reference": data.observation_reference, "evidence_status": "staff_attested_not_independently_verified"}
+    comparison = AuditEvent(organisation_id=user.organisation_id, issue_id=issue.id, event_type="operational.compared", details=details)
+    db.add(comparison)
+    db.flush()
+    run = db.scalar(select(WorkflowRun).where(WorkflowRun.organisation_id == user.organisation_id, WorkflowRun.issue_id == issue.id, WorkflowRun.status == "completed").order_by(WorkflowRun.created_at.desc(), WorkflowRun.id.desc()).limit(1))
+    previous = (run.outcome or {}).get("classification", {}) if run else {}
+    category = "bug" if result.outcome == "potential_bug" else "operational"
+    proposal = {"category": category, "status": "provisional", "previous_category": previous.get("category"), "workflow_run_id": run.id if run else None, "comparison_id": comparison.id, "reason": result.explanation, "evidence_status": details["evidence_status"], "next_action": "Verify source records and observed behaviour before changing the active workflow"}
+    db.add(AuditEvent(organisation_id=user.organisation_id, issue_id=issue.id, event_type="classification.revision_proposed", details=proposal))
     db.commit()
-    return details
+    return {**details, "classification_revision": proposal}

@@ -27,3 +27,5 @@ The later product PostgreSQL scenario also submitted a controlled-model draft, o
 
 The PostgreSQL conflict scenario subsequently passed through a human resolution, a new PRD version and independent approval. Conflict detection remained a controlled-model response, and the test's actors and data were local fixtures.
 
+The operational API now records provisional classification revisions linked to each comparison and the most recent completed workflow. API tests exercise agreement, configuration mismatch and observed-behaviour mismatch; the records and observations remain staff-attested rather than independently verified. The final local backend suite reported 74 passed and 8 skipped; frontend type-check and build passed; the six PostgreSQL and real-worker integration checks passed with controlled model responses. API and UI health returned HTTP 200. The live LLM key and GitHub authentication were unavailable; no live model call or repository publication occurred.
+

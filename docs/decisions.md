@@ -31,3 +31,5 @@ The cutoff comparison uses approved, versioned knowledge records and an explicit
 
 Comparison history is exposed only to authorised staff and scoped to the issue organisation. A user interface exposes the attestation and uncertainty alongside each result; it does not upgrade an attestation into verified evidence.
 
+Each comparison records a linked provisional classification revision. Matching or mismatching policy/configuration suggests an operational classification; observed behaviour diverging from matching records suggests a possible bug. This proposal does not overwrite a previous workflow result, queue repair, or assert independent evidence verification.
+
