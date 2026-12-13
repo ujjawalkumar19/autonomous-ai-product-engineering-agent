@@ -20,7 +20,7 @@ def test_conflicting_requirements_persist_and_block_review(monkeypatch):
     try:
         with sessions.begin() as db:
             db.add(Organisation(id=org, name="Conflict evaluation")); db.flush()
-            db.add(User(id=actor, organisation_id=org, email="manager@example.test", password_hash=passwords.hash("integration-test-password"), role="product_manager"))
+            db.add_all([User(id=actor, organisation_id=org, email="manager@example.test", password_hash=passwords.hash("integration-test-password"), role="product_manager"), User(id=str(uuid4()), organisation_id=org, email="reviewer@example.test", password_hash=passwords.hash("integration-test-password"), role="product_manager")])
         def override():
             with sessions() as db:
                 yield db
@@ -39,5 +39,15 @@ def test_conflicting_requirements_persist_and_block_review(monkeypatch):
             assert "unresolved_conflicts" in client.post(f"/product-documents/{doc}/submit", headers=headers).json()["detail"]["gaps"]
             saved = client.get(f"/product-documents/{doc}", headers=headers).json()["conflicts"][0]
             assert saved["statement_a"] == messages[0]["content"] and saved["statement_b"] == messages[1]["content"]
+            assert client.post(f"/product-documents/{doc}/conflicts/{saved['id']}/resolve", headers=headers, json={"resolution": "Only managers may download reports"}).status_code == 200
+            assert "conflict_resolution_requires_new_version" in client.post(f"/product-documents/{doc}/submit", headers=headers).json()["detail"]["gaps"]
+            content["proposed_solution"] = "Only managers may download reports"
+            assert client.put(f"/product-documents/{doc}/versions", headers=headers, json={"content": content, "change_reason": "Apply stakeholder resolution", "expected_version": 1}).status_code == 201
+            assert client.post(f"/product-documents/{doc}/submit", headers=headers).status_code == 200
+            reviewer_token = client.post("/auth/login", json={"organisation_id": org, "email": "reviewer@example.test", "password": "integration-test-password"}).json()["access_token"]
+            reviewed = client.post(f"/product-documents/{doc}/review", headers={"Authorization": "Bearer " + reviewer_token}, json={"expected_version": 2, "decision": "approved", "comment": "Reviewed resolution"})
+            assert reviewed.status_code == 200
+            final = client.get(f"/product-documents/{doc}", headers=headers).json()
+            assert final["status"] == "approved" and final["conflicts"][0]["status"] == "resolved"
     finally:
         app.dependency_overrides.clear(); transaction.rollback(); conn.close()

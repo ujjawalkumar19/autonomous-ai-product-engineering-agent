@@ -25,3 +25,5 @@ The backend suite reported 73 passed and 8 skipped; frontend TypeScript checking
 
 The later product PostgreSQL scenario also submitted a controlled-model draft, obtained approval from a separate product manager, and persisted a local ticket draft; it passed. It did not create a GitHub issue or use a live model. A requester access test now covers isolation of product documents and ownership history within the same organisation. The latest full backend run reported 74 passed and 8 skipped; frontend type-check and build passed.
 
+The PostgreSQL conflict scenario subsequently passed through a human resolution, a new PRD version and independent approval. Conflict detection remained a controlled-model response, and the test's actors and data were local fixtures.
+
