@@ -10,6 +10,7 @@ from .models import Conversation, Issue, Message, ProductConflict, ProductDocume
 from .product_schema import PRDContent, review_gaps
 from .llm import client
 from .config import settings
+from . import product_conflicts
 
 router = APIRouter()
 
@@ -158,6 +159,41 @@ def create_conflict(document_id: str, data: ConflictInput, db: DB, user: Current
     db.add(ProductEvent(document_id=doc.id, version=doc.current_version, event_type="conflict.recorded", actor_id=user.id, details={"conflict_id": conflict.id}))
     db.commit()
     return {"id": conflict.id, "status": conflict.status}
+
+
+@router.post("/product-documents/{document_id}/detect-conflicts")
+def detect_conflicts(document_id: str, db: DB, user: CurrentUser):
+    editor(user)
+    doc = document_for(db, user, document_id)
+    if doc.status not in {"draft", "changes_requested"}:
+        raise HTTPException(409, "Conflicts can only be detected for a draft")
+    version = doc.current_version
+    rows = db.execute(select(Message.id, Message.content).join(Conversation, Message.conversation_id == Conversation.id).where(Conversation.issue_id == doc.issue_id, Conversation.organisation_id == user.organisation_id, Message.role == "user").order_by(Message.created_at, Message.id).limit(100)).all()
+    sources = {row.id: row.content for row in rows}
+    try:
+        proposals = product_conflicts.detect([{"id": row.id, "text": row.content[:4000]} for row in rows])
+    except Exception:
+        raise HTTPException(503, "Conflict detection unavailable")
+    # Reject invented or oversized source claims; never let the model supply their text.
+    if any(p.message_a not in sources or p.message_b not in sources or p.message_a == p.message_b for p in proposals.conflicts):
+        raise HTTPException(422, "Conflict proposal cited invalid sources")
+    locked = db.execute(update(ProductDocument).where(ProductDocument.id == doc.id, ProductDocument.current_version == version, ProductDocument.status.in_(["draft", "changes_requested"])).values(status=doc.status))
+    if locked.rowcount != 1:
+        db.rollback()
+        raise HTTPException(409, "Document changed during detection")
+    existing = db.scalars(select(ProductConflict).where(ProductConflict.document_id == doc.id)).all()
+    pairs = {frozenset((c.source_a, c.source_b)) for c in existing}
+    count = 0
+    for proposal in proposals.conflicts:
+        a, b = "message:" + proposal.message_a, "message:" + proposal.message_b
+        pair = frozenset((a, b))
+        if pair in pairs:
+            continue
+        db.add(ProductConflict(document_id=doc.id, version=version, section=proposal.section, statement_a=sources[proposal.message_a], source_a=a, statement_b=sources[proposal.message_b], source_b=b, explanation=proposal.explanation))
+        pairs.add(pair); count += 1
+    db.add(ProductEvent(document_id=doc.id, version=version, event_type="conflicts.detected", actor_id=user.id, details={"count": count, "status": "unverified"}))
+    db.commit()
+    return {"created": count, "status": "unverified"}
 
 
 @router.post("/product-documents/{document_id}/conflicts/{conflict_id}/resolve")
