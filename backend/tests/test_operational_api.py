@@ -27,6 +27,10 @@ def test_approved_evidence_comparison_is_audited_and_tenant_scoped(client):
         assert result.status_code == 201, result.text
         assert result.json()["outcome"] == "configuration_mismatch"
         assert result.json()["evidence_status"] == "staff_attested_not_independently_verified"
+        assert client.get(path, headers=requester).status_code == 403
+        history = client.get(path, headers=engineer)
+        assert history.status_code == 200
+        assert len(history.json()) == 1 and history.json()[0]["outcome"] == "configuration_mismatch"
         event = session.scalar(select(AuditEvent).where(AuditEvent.issue_id == issue, AuditEvent.event_type == "operational.compared"))
         assert event.details["policy_version"] == 1
     finally:

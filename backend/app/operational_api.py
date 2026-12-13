@@ -11,6 +11,17 @@ from .operational_comparison import RestrictionEvidence, compare_restrictions
 router = APIRouter()
 
 
+@router.get("/issues/{issue_id}/operational-comparisons")
+def list_comparisons(issue_id: str, db: DB, user: CurrentUser):
+    if user.role not in {"engineer", "product_manager", "admin"}:
+        raise HTTPException(403, "Staff role required")
+    issue = db.scalar(select(Issue).where(Issue.id == issue_id, Issue.organisation_id == user.organisation_id))
+    if issue is None:
+        raise HTTPException(404, "Issue not found")
+    events = db.scalars(select(AuditEvent).where(AuditEvent.organisation_id == user.organisation_id, AuditEvent.issue_id == issue.id, AuditEvent.event_type == "operational.compared").order_by(AuditEvent.created_at.desc()).limit(50)).all()
+    return [{"id": event.id, "created_at": event.created_at, **event.details} for event in events]
+
+
 class ComparisonInput(BaseModel):
     policy_document_id: str
     configuration_document_id: str

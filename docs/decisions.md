@@ -29,3 +29,5 @@
 
 The cutoff comparison uses approved, versioned knowledge records and an explicitly referenced staff observation. A policy/configuration difference takes precedence; otherwise disagreement with observation is a potential bug. The result is not proof of a live configuration or independently measured behaviour, and no automatic operational change or reclassification is performed.
 
+Comparison history is exposed only to authorised staff and scoped to the issue organisation. A user interface exposes the attestation and uncertainty alongside each result; it does not upgrade an attestation into verified evidence.
+

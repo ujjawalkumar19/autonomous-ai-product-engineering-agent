@@ -19,3 +19,7 @@ Commands executed: `PYTHONPATH=backend .venv/bin/pytest backend/tests -q` and, a
 
 Deterministic tests cover agreement, policy/configuration mismatch, and observed behaviour diverging from matching policy and configuration. These use supplied evidence and do not establish a live system's behaviour. Live LLM execution and a real GitHub pull request require configured credentials and an explicitly authorised target.
 
+## Latest local verification
+
+The backend suite reported 73 passed and 8 skipped; frontend TypeScript checking and the Vite build passed. A PostgreSQL and real-worker run of the product, conflict, workflow, worker, recovery and duplicate integration tests reported 6 passed. Its model decisions and repair candidates were controlled test inputs, while the worker executed the fixture tests. An initial run had 2 failures because the worker URL/token were missing; those tests passed after configuring an authenticated local worker. API and frontend HTTP checks returned 200, and migration 0015 was at head. No live LLM or GitHub operation was performed. The five scenarios remain partial as described above: notably the operational comparison uses attested records and the product and conflict checks do not exercise final approval.
+
