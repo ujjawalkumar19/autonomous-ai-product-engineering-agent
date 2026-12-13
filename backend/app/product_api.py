@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, update
 
 from .main import DB, CurrentUser
-from .models import AuditEvent, Conversation, Issue, Message, ProductConflict, ProductDocument, ProductEvent, ProductTicket, ProductVersion
+from .models import AuditEvent, Conversation, InAppNotification, Issue, Message, ProductConflict, ProductDocument, ProductEvent, ProductTicket, ProductVersion
 from .product_schema import PRDContent, review_gaps
 from .llm import client
 from .config import settings
@@ -129,6 +129,7 @@ def submit_document(document_id: str, db: DB, user: CurrentUser):
         db.rollback()
         raise HTTPException(409, "Document is not ready for review")
     db.add(ProductEvent(document_id=doc.id, version=current.number, event_type="review.requested", actor_id=user.id, details={}))
+    db.add(AuditEvent(organisation_id=user.organisation_id, issue_id=doc.issue_id, event_type="product.review_requested", details={"document_id": doc.id, "version": current.number, "actor_id": user.id}))
     db.commit()
     return {"status": "in_review", "version": current.number}
 
@@ -144,7 +145,14 @@ def review_document(document_id: str, data: ReviewInput, db: DB, user: CurrentUs
     if result.rowcount != 1:
         db.rollback()
         raise HTTPException(409, "Review is no longer pending for that version")
-    db.add(ProductEvent(document_id=doc.id, version=data.expected_version, event_type="review." + data.decision, actor_id=user.id, details={"comment": data.comment}))
+    review_event = ProductEvent(document_id=doc.id, version=data.expected_version, event_type="review." + data.decision, actor_id=user.id, details={"comment": data.comment})
+    db.add(review_event)
+    db.flush()
+    details = {"document_id": doc.id, "version": data.expected_version, "decision": data.decision, "actor_id": user.id}
+    db.add(AuditEvent(organisation_id=user.organisation_id, issue_id=doc.issue_id, event_type="product.review_decided", details=details))
+    issue = db.scalar(select(Issue).where(Issue.id == doc.issue_id, Issue.organisation_id == user.organisation_id))
+    if issue is not None and issue.requester_id:
+        db.add(InAppNotification(organisation_id=user.organisation_id, issue_id=issue.id, recipient_id=issue.requester_id, deduplication_key=f"product-review:{review_event.id}", message=f"Product requirements review: {data.decision.replace('_', ' ')}."))
     db.commit()
     return {"status": data.decision, "version": data.expected_version}
 

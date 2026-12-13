@@ -109,6 +109,12 @@ def create_run(conversation_id: str, db: DB, user: CurrentUser):
             db.add(AuditEvent(organisation_id=issue.organisation_id, issue_id=issue.id, event_type="product.routed", details={"run_id": run.id, "document_id": document.id}))
             outcome["classification"]["route_status"] = "draft_created" if created else "existing_draft"
             outcome["classification"]["document_id"] = document.id
+        elif outcome.get("classification", {}).get("category") == "operational":
+            # Classification already performed the authorised knowledge lookup. Keep
+            # its evidence attached to the issue without asserting a verified cause.
+            refs = outcome["classification"].get("supporting_evidence", [])
+            db.add(AuditEvent(organisation_id=issue.organisation_id, issue_id=issue.id, event_type="operational.evidence_reviewed", details={"run_id": run.id, "evidence_refs": refs, "status": "provisional"}))
+            outcome["classification"]["route_status"] = "evidence_reviewed"
         run.outcome = outcome
         if outcome["decision"] == "ASK_USER":
             db.add(Message(conversation_id=conversation.id, role="assistant", content=outcome["question"]))

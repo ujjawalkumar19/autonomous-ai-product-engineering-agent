@@ -41,6 +41,10 @@ def test_publication_requires_approval_and_is_persisted(client, monkeypatch):
     doc = client.post(f"/issues/{issue}/product-documents", headers=author, json=content).json()["id"]
     assert client.post(f"/product-documents/{doc}/submit", headers=author).status_code == 200
     assert client.post(f"/product-documents/{doc}/review", headers=reviewer, json={"expected_version": 1, "decision": "approved", "comment": "Reviewed"}).status_code == 200
+    events = client.get(f"/issues/{issue}/ownership", headers=author).json()["events"]
+    assert {"product.review_requested", "product.review_decided"}.issubset({e["type"] for e in events})
+    notices = client.get("/notifications", headers=author).json()
+    assert any(n["issue_id"] == issue and "approved" in n["message"] for n in notices)
     client.post(f"/product-documents/{doc}/ticket-drafts", headers=author)
     ticket = client.get(f"/product-documents/{doc}", headers=author).json()["tickets"][0]["id"]
     path = f"/product-documents/{doc}/ticket-drafts/{ticket}/publish"

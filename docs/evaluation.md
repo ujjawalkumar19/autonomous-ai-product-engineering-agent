@@ -31,3 +31,5 @@ The operational API now records provisional classification revisions linked to e
 
 GitHub publication for individually approved PRD ticket drafts now has controlled-response tests for retry deduplication and persistence, and the frontend exposes publication and the returned issue link. No real GitHub issue has been created or verified. The latest backend suite reported 76 passed and 8 skipped; frontend type-check and build passed; product, conflict and real-worker recovery PostgreSQL checks reported 3 passed. The runtime still needs rebuilding to serve this change.
 
+Product review requests and decisions are now recorded in the issue timeline, and requesters receive an in-app decision notification. A later backend run reported 76 passed and 8 skipped, frontend build passed, and PostgreSQL product, conflict and real-worker recovery checks reported 3 passed. A real OpenAI API request returned an insufficient-credits error; live AI behaviour remains unverified.
+

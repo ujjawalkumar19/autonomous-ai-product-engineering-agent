@@ -409,6 +409,8 @@ def test_intent_to_classification_reacts_to_changed_policy_evidence(client, monk
     endpoint = f"/conversations/{request['id']}/workflow-runs"
     first = client.post(endpoint, headers=requester).json()["outcome"]
     assert first["classification"]["category"] == "operational"
+    assert first["classification"]["route_status"] == "evidence_reviewed"
+    assert any(e["type"] == "operational.evidence_reviewed" for e in client.get(f"/issues/{request['issue_id']}/ownership", headers=requester).json()["events"])
     assert first["tool_execution"]["status"] == "completed"
     assert client.post(f"/knowledge/documents/{policy}/versions", headers=reviewer, json={"expected_version": 1, "content": "Calls after 7 PM are permitted.", "source_reference": "policy:calling", "reason": "Updated policy"}).status_code == 201
     assert client.post(f"/knowledge/documents/{policy}/status", headers=requester, json={"expected_version": 2, "status": "approved", "reason": "Reviewed"}).status_code == 200
