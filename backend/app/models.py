@@ -105,6 +105,19 @@ class InvestigationJob(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
+class IssueDuplicate(Base):
+    __tablename__ = "issue_duplicates"
+    __table_args__ = (UniqueConstraint("issue_id", "original_issue_id"),)
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)
+    organisation_id: Mapped[str] = mapped_column(ForeignKey("organisations.id"), index=True)
+    issue_id: Mapped[str] = mapped_column(ForeignKey("issues.id"), index=True)
+    original_issue_id: Mapped[str] = mapped_column(ForeignKey("issues.id"))
+    workflow_run_id: Mapped[str] = mapped_column(ForeignKey("workflow_runs.id"))
+    confirmed_by: Mapped[str] = mapped_column(ForeignKey("users.id"))
+    evidence: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
 class InvestigationApproval(Base):
     __tablename__ = "investigation_approvals"
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=uid)

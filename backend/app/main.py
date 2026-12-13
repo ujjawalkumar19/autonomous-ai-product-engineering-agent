@@ -209,3 +209,5 @@ from .investigation_api import router as investigation_router
 app.include_router(investigation_router)
 from .publication_api import router as publication_router
 app.include_router(publication_router)
+from .duplicate_api import router as duplicate_router
+app.include_router(duplicate_router)
