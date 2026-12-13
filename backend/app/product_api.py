@@ -6,11 +6,13 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select, update
 
 from .main import DB, CurrentUser
-from .models import Conversation, Issue, Message, ProductConflict, ProductDocument, ProductEvent, ProductTicket, ProductVersion
+from .models import AuditEvent, Conversation, Issue, Message, ProductConflict, ProductDocument, ProductEvent, ProductTicket, ProductVersion
 from .product_schema import PRDContent, review_gaps
 from .llm import client
 from .config import settings
 from . import product_conflicts
+from .github_service import GitHubClient, GitHubError
+from .publication_artifact import SECRET
 
 router = APIRouter()
 
@@ -233,6 +235,44 @@ def create_ticket_drafts(document_id: str, db: DB, user: CurrentUser):
         db.add(ProductEvent(document_id=doc.id, version=current.number, event_type="ticket_drafts.created", actor_id=user.id, details={"count": created}))
     db.commit()
     return {"created": created, "status": "local_drafts_only"}
+
+
+@router.post("/product-documents/{document_id}/ticket-drafts/{ticket_id}/publish")
+def publish_ticket(document_id: str, ticket_id: str, db: DB, user: CurrentUser):
+    """Explicitly publish one approved ticket to the configured repository."""
+    editor(user)
+    doc = db.scalar(select(ProductDocument).where(ProductDocument.id == document_id, ProductDocument.organisation_id == user.organisation_id).with_for_update())
+    if doc is None:
+        raise HTTPException(404, "Product document not found")
+    ticket = db.scalar(select(ProductTicket).where(ProductTicket.id == ticket_id, ProductTicket.document_id == doc.id).with_for_update())
+    if ticket is None:
+        raise HTTPException(404, "Ticket not found")
+    if doc.status != "approved" or ticket.version != doc.current_version:
+        raise HTTPException(409, "An approved current version is required")
+    if ticket.external_url:
+        return {"status": ticket.status, "url": ticket.external_url}
+    if not settings.github_token or not settings.github_allowed_repository:
+        raise HTTPException(503, "GitHub token and authorised repository are required")
+    body = ticket.description + "\n\n## Acceptance criteria\n" + "\n".join("- " + item for item in ticket.acceptance_criteria) + f"\n\nProduct document: {doc.id}; version: {ticket.version}; requirement: {ticket.requirement_id}"
+    if SECRET.search(ticket.title + "\n" + body):
+        raise HTTPException(422, "Ticket content contains a blocked credential pattern")
+    client = None
+    try:
+        client = GitHubClient(settings.github_token, settings.github_allowed_repository, settings.github_base_branch)
+        result = client.publish_issue(marker="agent-ticket:" + ticket.id, title=ticket.title, body=body)
+    except GitHubError as exc:
+        db.add(ProductEvent(document_id=doc.id, version=ticket.version, event_type="ticket.publication_failed", actor_id=user.id, details={"ticket_id": ticket.id, "reason": str(exc)[:500]}))
+        db.commit()
+        raise HTTPException(502, "GitHub issue publication failed; see product activity")
+    finally:
+        if client:
+            client.close()
+    ticket.status, ticket.external_url = "published", result["url"]
+    details = {"ticket_id": ticket.id, "url": result["url"], "number": result["number"], "repository": settings.github_allowed_repository, "actor_id": user.id}
+    db.add(ProductEvent(document_id=doc.id, version=ticket.version, event_type="ticket.published", actor_id=user.id, details=details))
+    db.add(AuditEvent(organisation_id=user.organisation_id, issue_id=doc.issue_id, event_type="product.ticket_published", details=details))
+    db.commit()
+    return {"status": ticket.status, "url": ticket.external_url}
 
 
 @router.post("/issues/{issue_id}/product-draft-suggestion")

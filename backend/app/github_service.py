@@ -107,3 +107,28 @@ class GitHubClient:
         if type(number) is not int or number < 1:
             raise GitHubError("Invalid pull request number")
         return self.request("GET", f"/repos/{self.repository}/pulls/{number}")
+
+    def publish_issue(self, *, marker, title, body):
+        """Find a previously created issue or create it; fail closed on ambiguous history."""
+        if not re.fullmatch(r"agent-ticket:[a-f0-9-]{36}", marker):
+            raise GitHubError("Invalid issue marker")
+        tag = "<!-- " + marker + " -->"
+        matches = []
+        for page in range(1, 11):
+            issues = self.request("GET", f"/repos/{self.repository}/issues", params={"state": "all", "per_page": 100, "page": page})
+            if not isinstance(issues, list):
+                raise GitHubError("GitHub returned invalid issues")
+            matches.extend(item for item in issues if isinstance(item, dict) and not item.get("pull_request") and isinstance(item.get("body"), str) and tag in item["body"])
+            if len(issues) < 100:
+                break
+        else:
+            raise GitHubError("Issue history exceeds safe retry limit")
+        if len(matches) > 1:
+            raise GitHubError("Ambiguous GitHub issue state")
+        issue = matches[0] if matches else self.request("POST", f"/repos/{self.repository}/issues", json={"title": title, "body": body + "\n\n" + tag})
+        number = issue.get("number") if isinstance(issue, dict) else None
+        url = issue.get("html_url") if isinstance(issue, dict) else None
+        parsed = urlparse(url) if isinstance(url, str) else None
+        if type(number) is not int or number < 1 or not parsed or parsed.scheme != "https" or parsed.netloc != "github.com" or parsed.path.lower() != f"/{self.repository}/issues/{number}".lower() or parsed.query or parsed.fragment:
+            raise GitHubError("GitHub returned an invalid issue reference")
+        return {"number": number, "url": url}

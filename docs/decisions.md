@@ -33,3 +33,5 @@ Comparison history is exposed only to authorised staff and scoped to the issue o
 
 Each comparison records a linked provisional classification revision. Matching or mismatching policy/configuration suggests an operational classification; observed behaviour diverging from matching records suggests a possible bug. This proposal does not overwrite a previous workflow result, queue repair, or assert independent evidence verification.
 
+Approved PRD tickets require a separate product-manager/admin publish action and a configured authorised GitHub repository. A stable ticket marker allows retry to find a previously created issue; a bounded scan fails closed if it cannot establish uniqueness. No automatic issue closure, merging or deployment follows publication.
+
