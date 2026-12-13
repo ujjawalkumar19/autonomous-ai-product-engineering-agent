@@ -25,3 +25,7 @@
 - Conflict detection accepts model suggestions only when both IDs reference distinct user messages for the issue. It records the original text and blocks approval pending resolution; it does not infer identity or automatically select a winner.
 - Duplicate links require a staff member's evidence-based confirmation of a candidate from a completed workflow and matching organisation; no issue is closed automatically. This records human judgment rather than proving semantic equivalence.
 - An authorised product classification now invokes the existing draft generator after creating a new draft. Generation creates a new unapproved version using an optimistic version check; failure leaves the original draft and an audit event. Existing drafts are not automatically overwritten.
+# Staff-attested cutoff comparison
+
+The cutoff comparison uses approved, versioned knowledge records and an explicitly referenced staff observation. A policy/configuration difference takes precedence; otherwise disagreement with observation is a potential bug. The result is not proof of a live configuration or independently measured behaviour, and no automatic operational change or reclassification is performed.
+

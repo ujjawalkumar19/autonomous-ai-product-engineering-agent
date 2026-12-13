@@ -15,3 +15,7 @@ The PostgreSQL duplicate-confirmation test records a staff decision for a prior 
 The duplicate, product, conflict, workflow, sandbox and recovery PostgreSQL tests reported 6 passed with controlled model responses. The duplicate test inserted a candidate into a workflow record; it did not test live semantic matching. The application services were rebuilt locally and the API-to-sandbox read-source operation returned exit code 0. The investigation worker does not have an LLM key or automatic target/organisation allowlist configured, so autonomous live execution remains blocked.
 
 Commands executed: `PYTHONPATH=backend .venv/bin/pytest backend/tests -q` and, against running local containers, `RUN_POSTGRES_TESTS=1 RUN_WORKER_TESTS=1 python -m pytest -q tests/test_product_postgres.py tests/test_conflict_postgres.py tests/test_postgres_integration.py tests/test_worker_integration.py tests/test_worker_postgres_recovery.py`. The latter reported 5 passed. Worker configuration inspection found no LLM key, automatic target or organisation allowlist configured. No scenario is claimed as a live-model end-to-end pass.
+# Cutoff comparison checkpoint
+
+Deterministic tests cover agreement, policy/configuration mismatch, and observed behaviour diverging from matching policy and configuration. These use supplied evidence and do not establish a live system's behaviour. Live LLM execution and a real GitHub pull request require configured credentials and an explicitly authorised target.
+

@@ -211,3 +211,5 @@ from .publication_api import router as publication_router
 app.include_router(publication_router)
 from .duplicate_api import router as duplicate_router
 app.include_router(duplicate_router)
+from .operational_api import router as operational_router
+app.include_router(operational_router)
