@@ -47,7 +47,7 @@ def scoped_issue(db, user, issue_id, lock=False):
     if lock:
         query = query.with_for_update()
     issue = db.scalar(query)
-    if issue is None:
+    if issue is None or (user.role not in {"engineer", "product_manager", "admin"} and issue.requester_id != user.id):
         raise HTTPException(404, "Issue not found")
     return issue
 

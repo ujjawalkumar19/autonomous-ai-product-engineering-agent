@@ -46,7 +46,7 @@ def editor(user):
 
 
 def document_for(db, user, document_id):
-    document = db.scalar(select(ProductDocument).where(ProductDocument.id == document_id, ProductDocument.organisation_id == user.organisation_id))
+    document = db.scalar(select(ProductDocument).join(Issue, Issue.id == ProductDocument.issue_id).where(ProductDocument.id == document_id, ProductDocument.organisation_id == user.organisation_id, Issue.organisation_id == user.organisation_id, (Issue.requester_id == user.id) | (user.role in {"engineer", "product_manager", "admin"})))
     if document is None:
         raise HTTPException(404, "Product document not found")
     return document
@@ -60,7 +60,7 @@ def version_for(db, document):
 def create_document(issue_id: str, content: PRDContent, db: DB, user: CurrentUser):
     editor(user)
     issue = db.scalar(select(Issue).where(Issue.id == issue_id, Issue.organisation_id == user.organisation_id))
-    if issue is None:
+    if issue is None or (user.role not in {"engineer", "product_manager", "admin"} and issue.requester_id != user.id):
         raise HTTPException(404, "Issue not found")
     document = ProductDocument(organisation_id=user.organisation_id, issue_id=issue.id)
     db.add(document)
@@ -74,7 +74,7 @@ def create_document(issue_id: str, content: PRDContent, db: DB, user: CurrentUse
 @router.get("/issues/{issue_id}/product-documents")
 def list_documents(issue_id: str, db: DB, user: CurrentUser):
     issue = db.scalar(select(Issue).where(Issue.id == issue_id, Issue.organisation_id == user.organisation_id))
-    if issue is None:
+    if issue is None or (user.role not in {"engineer", "product_manager", "admin"} and issue.requester_id != user.id):
         raise HTTPException(404, "Issue not found")
     docs = db.scalars(select(ProductDocument).where(ProductDocument.issue_id == issue_id, ProductDocument.organisation_id == user.organisation_id).order_by(ProductDocument.created_at.desc())).all()
     return [{"id": d.id, "status": d.status, "version": d.current_version} for d in docs]
