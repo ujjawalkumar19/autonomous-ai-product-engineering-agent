@@ -1,5 +1,7 @@
 from datetime import datetime, timedelta, timezone
+from secrets import token_urlsafe
 from typing import Annotated, Literal
+from uuid import NAMESPACE_URL, uuid5
 
 import jwt
 import httpx
@@ -9,10 +11,11 @@ from pydantic import BaseModel, Field, field_validator
 from pwdlib import PasswordHash
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
+from sqlalchemy.exc import IntegrityError
 
 from .config import settings
 from .database import get_db
-from .models import AuditEvent, Conversation, Investigation, InvestigationApproval, InvestigationEvent, InvestigationJob, Issue, Message, User
+from .models import AuditEvent, Conversation, Investigation, InvestigationApproval, InvestigationEvent, InvestigationJob, Issue, Message, Organisation, User
 
 app = FastAPI(title="Requirement Gathering")
 bearer = HTTPBearer()
@@ -78,6 +81,31 @@ def login(data: Login, db: DB):
     user = db.scalar(select(User).where(User.organisation_id == data.organisation_id, User.email == data.email.lower()))
     if not user or not passwords.verify(data.password, user.password_hash):
         raise HTTPException(401, "Invalid credentials")
+    token = jwt.encode({"sub": user.id, "exp": datetime.now(timezone.utc) + timedelta(hours=8)}, settings.jwt_secret, algorithm="HS256")
+    return {"access_token": token, "token_type": "bearer"}
+
+
+@app.post("/auth/demo")
+def demo_login(db: DB):
+    """Create/reuse an isolated demo identity only when explicitly enabled."""
+    if not settings.demo_mode:
+        raise HTTPException(404, "Not found")
+    org_id = str(uuid5(NAMESPACE_URL, "agent-review-demo:organisation"))
+    user_id = str(uuid5(NAMESPACE_URL, "agent-review-demo:user"))
+    user = db.get(User, user_id)
+    if user is None:
+        try:
+            if db.get(Organisation, org_id) is None:
+                db.add(Organisation(id=org_id, name="Local demo"))
+                db.flush()
+            user = User(id=user_id, organisation_id=org_id, email="local-demo@example.invalid", password_hash=passwords.hash(token_urlsafe(32)), role="product_manager")
+            db.add(user)
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            user = db.get(User, user_id)
+    if user is None or user.organisation_id != org_id or user.email != "local-demo@example.invalid" or user.role != "product_manager":
+        raise HTTPException(409, "Demo identity unavailable")
     token = jwt.encode({"sub": user.id, "exp": datetime.now(timezone.utc) + timedelta(hours=8)}, settings.jwt_secret, algorithm="HS256")
     return {"access_token": token, "token_type": "bearer"}
 

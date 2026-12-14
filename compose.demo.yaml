@@ -10,11 +10,22 @@ services:
     restart: unless-stopped
   api:
     environment:
+      DEMO_MODE: "true"
       LLM_BASE_URL: http://local-ai:8080/v1
       LLM_API_KEY: local-model
       LLM_MODEL: local-model
+      GITHUB_TOKEN: ""
+      GITHUB_ALLOWED_REPOSITORY: ""
+      SANDBOX_WORKER_URL: ""
+      SANDBOX_WORKER_TOKEN: ""
+      AUTO_INVESTIGATION_TARGET: ""
+      AUTO_INVESTIGATION_ORG_IDS: ""
   investigation-worker:
     environment:
       LLM_BASE_URL: http://local-ai:8080/v1
       LLM_API_KEY: local-model
       LLM_MODEL: local-model
+      SANDBOX_WORKER_URL: ""
+      SANDBOX_WORKER_TOKEN: ""
+      AUTO_INVESTIGATION_TARGET: ""
+      AUTO_INVESTIGATION_ORG_IDS: ""

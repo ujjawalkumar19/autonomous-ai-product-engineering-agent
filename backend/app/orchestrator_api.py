@@ -129,6 +129,13 @@ def create_run(conversation_id: str, db: DB, user: CurrentUser):
         run.outcome = outcome
         if outcome["decision"] == "ASK_USER":
             db.add(Message(conversation_id=conversation.id, role="assistant", content=outcome["question"]))
+        elif outcome["decision"] == "PROCEED_TO_NEXT_WORKFLOW" and outcome.get("classification"):
+            classification = outcome["classification"]
+            answer = (f"Initial assessment (needs review): {classification['category'].replace('_', ' ')}. "
+                      f"{classification['explanation']}\n\nNext step: {classification['recommended_action']}")
+            db.add(Message(conversation_id=conversation.id, role="assistant", content=answer))
+        elif outcome["decision"] == "REQUEST_HUMAN_REVIEW":
+            db.add(Message(conversation_id=conversation.id, role="assistant", content="I need a person to review the missing or conflicting information before continuing."))
     run.updated_at = now()
     db.add(AuditEvent(organisation_id=user.organisation_id, issue_id=issue.id, event_type="workflow." + run.status, details={"run_id": run.id, "decision": run.outcome.get("decision")}))
     db.commit()

@@ -14,13 +14,9 @@ sh demo.sh
 
 The first run builds the application and downloads a CPU-only local AI model. This needs internet, several GB of free disk space and may take several minutes; later runs reuse the downloaded model. The script creates `.env.demo` with random local secrets and uses an isolated `agent-review-demo` Compose project and database. It does not overwrite `.env` or the default Compose project's database. App and API listen only on this computer, at ports 18080 and 18000.
 
-Once the containers start, create your login (the password is entered privately and must be at least 12 characters):
+Once the containers start, open [http://localhost:18080](http://localhost:18080/). The local demo opens a shared demo chat automatically; no Organisation ID or password is needed. Type a problem or feature request and click **Send**. The agent analyses the message and replies in the conversation. If the model is still loading or a request fails, open **Advanced workspace** and select **Check AI** or retry **Analyse conversation**. Try: “The collection dashboard shows ₹10,000 for yesterday, but payment records total ₹12,000. Please investigate.” If the agent asks a question, answer in the same chat.
 
-```bash
-docker compose --project-name agent-review-demo --env-file .env.demo -f compose.yaml -f compose.demo.yaml exec api python -m app.create_user "Demo Organisation" reviewer@example.com
-```
-
-Save the printed **Organisation ID**, then open [http://localhost:18080](http://localhost:18080/) and sign in with it, the email above, and your password. Create a request, click **Send**, then **Analyse conversation**. The AI readiness indicator may say the model is downloading; use **Check AI** to refresh it. Try: “The collection dashboard shows ₹10,000 for yesterday, but payment records total ₹12,000. Please investigate.” If the AI asks a question, answer in the conversation and analyse again. For a feature request, describe the users, problem and desired outcome.
+This no-login mode is enabled only in the isolated local demo and uses one shared product-manager identity. Anyone with access to the demo can read and modify its data. Do not expose it to a network or use real data. The normal application keeps its existing authenticated organisation login.
 
 Stop the demo without deleting its data using:
 

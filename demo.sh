@@ -27,6 +27,4 @@ fi
 docker compose --project-name agent-review-demo --env-file .env.demo -f compose.yaml -f compose.demo.yaml up -d --build
 printf '\nApp: http://localhost:18080\n'
 printf 'The model may need a minute to load; use Check AI in the app to check readiness.\n'
-printf '\nFor first login, run:\n'
-printf '%s\n' 'docker compose --project-name agent-review-demo --env-file .env.demo -f compose.yaml -f compose.demo.yaml exec api python -m app.create_user "Demo Organisation" reviewer@example.com'
-printf 'Save the Organisation ID shown after choosing a password.\n'
+printf 'Open the URL above to start chatting. No account is required in this local demo.\n'

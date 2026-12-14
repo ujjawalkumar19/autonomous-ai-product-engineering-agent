@@ -16,6 +16,7 @@ class Settings(BaseSettings):
     github_token: str = ""
     github_allowed_repository: str = ""
     github_base_branch: str = "main"
+    demo_mode: bool = False
 
 
 settings = Settings()
