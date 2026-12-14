@@ -19,6 +19,11 @@ def test_product_documents_only_visible_to_requester_and_staff(client):
     finally:
         session.close()
     other = token(client, "org1", "other@example.com")
+    conversation = client.get("/conversations", headers=owner).json()[0]["id"]
+    assert client.get("/conversations", headers=other).json() == []
+    assert client.get(f"/conversations/{conversation}", headers=other).status_code == 404
+    assert client.post(f"/conversations/{conversation}/messages", headers=other, json={"content": "not authorised"}).status_code == 404
+    assert client.get(f"/conversations/{conversation}", headers=staff).status_code == 200
     created = client.post(f"/issues/{issue}/product-documents", headers=staff, json={"title": "Private draft"})
     assert created.status_code == 201
     doc = created.json()["id"]

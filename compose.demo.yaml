@@ -1,0 +1,20 @@
+# Local reviewer demo. The model is downloaded by demo.sh and runs on the CPU.
+services:
+  local-ai:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    command: ["-m", "/models/model.gguf", "--host", "0.0.0.0", "--port", "8080", "--ctx-size", "4096", "--alias", "local-model", "--parallel", "1"]
+    volumes:
+      - ./.local-ai:/models:ro
+    mem_limit: 2g
+    cpus: 2
+    restart: unless-stopped
+  api:
+    environment:
+      LLM_BASE_URL: http://local-ai:8080/v1
+      LLM_API_KEY: local-model
+      LLM_MODEL: local-model
+  investigation-worker:
+    environment:
+      LLM_BASE_URL: http://local-ai:8080/v1
+      LLM_API_KEY: local-model
+      LLM_MODEL: local-model

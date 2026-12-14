@@ -2,6 +2,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Annotated, Literal
 
 import jwt
+import httpx
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, field_validator
@@ -55,6 +56,23 @@ def health():
     return {"status": "ok"}
 
 
+@app.get("/ai-status")
+def ai_status(user: CurrentUser):
+    """Check provider availability without disclosing credentials or endpoint details."""
+    if not settings.llm_api_key:
+        return {"status": "not_configured"}
+    try:
+        with httpx.Client(timeout=4, trust_env=False, follow_redirects=False) as client:
+            response = client.get(settings.llm_base_url.rstrip("/") + "/models", headers={"Authorization": "Bearer " + settings.llm_api_key})
+            response.raise_for_status()
+            models = response.json().get("data", [])
+            if not any(isinstance(model, dict) and model.get("id") == settings.llm_model for model in models):
+                return {"status": "model_unavailable"}
+    except (httpx.HTTPError, ValueError, AttributeError, TypeError):
+        return {"status": "unavailable"}
+    return {"status": "ready"}
+
+
 @app.post("/auth/login")
 def login(data: Login, db: DB):
     user = db.scalar(select(User).where(User.organisation_id == data.organisation_id, User.email == data.email.lower()))
@@ -65,7 +83,10 @@ def login(data: Login, db: DB):
 
 
 def conversation_for_user(db: Session, user: User, conversation_id: str) -> Conversation:
-    conversation = db.scalar(select(Conversation).where(Conversation.id == conversation_id, Conversation.organisation_id == user.organisation_id))
+    query = select(Conversation).join(Issue, Issue.id == Conversation.issue_id).where(Conversation.id == conversation_id, Conversation.organisation_id == user.organisation_id, Issue.organisation_id == user.organisation_id)
+    if user.role not in {"engineer", "product_manager", "admin"}:
+        query = query.where(Issue.requester_id == user.id)
+    conversation = db.scalar(query)
     if not conversation:
         raise HTTPException(404, "Conversation not found")
     return conversation
@@ -87,7 +108,10 @@ def create_conversation(data: TextInput, db: DB, user: CurrentUser):
 
 @app.get("/conversations")
 def conversations(db: DB, user: CurrentUser):
-    rows = db.scalars(select(Conversation).where(Conversation.organisation_id == user.organisation_id).order_by(Conversation.created_at.desc())).all()
+    query = select(Conversation).join(Issue, Issue.id == Conversation.issue_id).where(Conversation.organisation_id == user.organisation_id, Issue.organisation_id == user.organisation_id)
+    if user.role not in {"engineer", "product_manager", "admin"}:
+        query = query.where(Issue.requester_id == user.id)
+    rows = db.scalars(query.order_by(Conversation.created_at.desc())).all()
     return [{"id": c.id, "issue_id": c.issue_id} for c in rows]
 
 

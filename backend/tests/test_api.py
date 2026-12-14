@@ -495,7 +495,7 @@ def test_non_bug_classification_does_not_start_bug_investigation(client, monkeyp
     monkeypatch.setattr("app.classification.plan_search", lambda *_: SearchPlan(query="export", reason="Find existing capability"))
     monkeypatch.setattr("app.classification.propose", lambda _h, _e, evidence, _c: ClassificationHypothesis(category="new_feature", explanation="Requested new capability", supporting_evidence=[evidence[0]["id"]], missing_evidence=[], recommended_action="Product review", possible_duplicate_ids=[]))
     result = client.post(f"/conversations/{request['id']}/workflow-runs", headers=requester).json()
-    assert result["outcome"]["classification"]["route_status"] == "recommended_not_started"
+    assert result["outcome"]["classification"]["route_status"] == "blocked_no_product_manager"
     assert client.get(f"/issues/{request['issue_id']}/investigations", headers=requester).json() == []
 
 

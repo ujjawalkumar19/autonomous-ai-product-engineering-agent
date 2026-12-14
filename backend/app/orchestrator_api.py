@@ -5,7 +5,7 @@ from datetime import timedelta, timezone
 
 from . import orchestrator, classification_service
 from .main import DB, CurrentUser
-from .models import AuditEvent, Conversation, Investigation, InvestigationEvent, InvestigationJob, Issue, Message, ProductDocument, ProductEvent, ProductVersion, WorkflowRun, now
+from .models import AuditEvent, Conversation, InAppNotification, Investigation, InvestigationEvent, InvestigationJob, Issue, Message, ProductDocument, ProductEvent, ProductVersion, User, WorkflowRun, now
 from .bug_context import BugContext
 from .product_schema import PRDContent
 from .config import settings
@@ -109,6 +109,17 @@ def create_run(conversation_id: str, db: DB, user: CurrentUser):
             db.add(AuditEvent(organisation_id=issue.organisation_id, issue_id=issue.id, event_type="product.routed", details={"run_id": run.id, "document_id": document.id}))
             outcome["classification"]["route_status"] = "draft_created" if created else "existing_draft"
             outcome["classification"]["document_id"] = document.id
+        elif outcome.get("classification", {}).get("category") in {"new_feature", "enhancement"}:
+            # A requester cannot create a product document on behalf of staff.
+            # Route it to authorised reviewers and keep repeated runs idempotent.
+            reviewers = db.scalars(select(User).where(User.organisation_id == issue.organisation_id, User.role.in_(["product_manager", "admin"]))).all()
+            for reviewer in reviewers:
+                key = "product-routing:" + issue.id
+                existing = db.scalar(select(InAppNotification.id).where(InAppNotification.recipient_id == reviewer.id, InAppNotification.deduplication_key == key))
+                if existing is None:
+                    db.add(InAppNotification(organisation_id=issue.organisation_id, issue_id=issue.id, recipient_id=reviewer.id, deduplication_key=key, message="A feature request needs product review."))
+            outcome["classification"]["route_status"] = "product_review_requested" if reviewers else "blocked_no_product_manager"
+            db.add(AuditEvent(organisation_id=issue.organisation_id, issue_id=issue.id, event_type="product.review_routed", details={"run_id": run.id, "recipient_count": len(reviewers), "status": outcome["classification"]["route_status"]}))
         elif outcome.get("classification", {}).get("category") == "operational":
             # Classification already performed the authorised knowledge lookup. Keep
             # its evidence attached to the issue without asserting a verified cause.

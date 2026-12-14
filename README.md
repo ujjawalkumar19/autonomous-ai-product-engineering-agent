@@ -2,6 +2,34 @@
 
 This repository is under construction and is not production-ready.
 
+## Quick start for assignment reviewers
+
+On macOS or Linux (Windows users can use WSL2), install and start Docker Desktop and ensure Python 3 is available. From a terminal:
+
+```bash
+git clone https://github.com/ujjawalkumar19/autonomous-ai-product-engineering-agent.git
+cd autonomous-ai-product-engineering-agent
+sh demo.sh
+```
+
+The first run builds the application and downloads a CPU-only local AI model. This needs internet, several GB of free disk space and may take several minutes; later runs reuse the downloaded model. The script creates `.env.demo` with random local secrets and uses an isolated `agent-review-demo` Compose project and database. It does not overwrite `.env` or the default Compose project's database. App and API listen only on this computer, at ports 18080 and 18000.
+
+Once the containers start, create your login (the password is entered privately and must be at least 12 characters):
+
+```bash
+docker compose --project-name agent-review-demo --env-file .env.demo -f compose.yaml -f compose.demo.yaml exec api python -m app.create_user "Demo Organisation" reviewer@example.com
+```
+
+Save the printed **Organisation ID**, then open [http://localhost:18080](http://localhost:18080/) and sign in with it, the email above, and your password. Create a request, click **Send**, then **Analyse conversation**. The AI readiness indicator may say the model is downloading; use **Check AI** to refresh it. Try: “The collection dashboard shows ₹10,000 for yesterday, but payment records total ₹12,000. Please investigate.” If the AI asks a question, answer in the conversation and analyse again. For a feature request, describe the users, problem and desired outcome.
+
+Stop the demo without deleting its data using:
+
+```bash
+docker compose --project-name agent-review-demo --env-file .env.demo -f compose.yaml -f compose.demo.yaml down
+```
+
+The small local model runs without an API key or per-request charge, but its output can be wrong or invented; all diagnosis remains provisional. The demo does not automatically authorise sandbox repairs or GitHub publication. The sandbox worker has Docker socket access and is for trusted local development only; it is not enabled by this quick start. GitHub integration, stronger models and production deployment require separate configuration. Never use real credentials or production data in this demo. See [the evaluation report](docs/evaluation.md) for verified coverage and remaining gaps.
+
 ## Implemented
 
 - Organisation-scoped login, issues, conversations and messages through FastAPI.
@@ -9,8 +37,8 @@ This repository is under construction and is not production-ready.
 - A prerequisite validator and experimental LangGraph/LLM extraction graph, callable from the conversation UI as an explicitly initiated, audited workflow run.
 - A small backend tool registry exposing authorised read-only lexical knowledge search with an issue audit event.
 - A classification stage that uses a model-proposed knowledge search, authorised lexical retrieval, validated evidence references, and provisional category and route recommendations. Each completed run preserves its evidence and search result; a subsequent run can reach a different conclusion.
-- An initial investigation record and timeline API, a deliberately defective collection fixture, and standalone read-only diagnostic helpers. Investigation execution is not connected to the API.
-- An initial product workspace with structured PRD drafts, version history, manual conflict records, review decisions, and local ticket drafts. AI draft suggestions use the configured LLM and are not automatically saved.
+- A read-only investigation queue and timeline, with an opt-in sandbox worker for a deliberately defective collection fixture.
+- An initial product workspace with structured PRD drafts, version history, conflicts, independent review, and ticket drafts. Product-manager and admin feature classifications can generate a persisted AI draft.
 - Initial issue ownership, state transitions, in-app follow-ups and notifications, human-attested verification, closure and reopening. A worker polls durable follow-up jobs independently of the browser.
 - Initial knowledge storage with organisation and role visibility, version history, manual approval, reviewed feedback, lexical search, and PostgreSQL/pgvector hybrid indexing and retrieval code. The workspace supports text records and manual indexing.
 - An opt-in GitHub draft-PR publication flow for the collection fixture after a separate engineer attests independent patch and test validation.
@@ -27,7 +55,7 @@ For local backend tests: `python -m venv .venv`, `.venv/bin/pip install -r backe
 
 ## Incomplete
 
-The graph has an explicit API/UI entry point and invokes classification and the knowledge search tool after its current readiness checks pass. Classification remains provisional: a cited document does not prove that the model interpreted it correctly, and duplicate candidates need human verification. Bug classifications create or reuse an investigation. Automatic read-only diagnostics require `AUTO_INVESTIGATION_TARGET=collection_fixture`, the exact organisation ID in comma-separated `AUTO_INVESTIGATION_ORG_IDS`, a configured model and the opt-in sandbox worker. Otherwise a new investigation records a blocked target. This setting authorises the sample fixture for every issue in each listed organisation; do not enable it for unrelated or production issues. The `investigation-worker` consumes persistent jobs independently of the browser; it retries an unavailable sandbox at most three times only if no tool succeeded. An expired running lease escalates for review without replaying potentially completed actions. Repeated classifications reuse the latest investigation without scheduling a duplicate. An authorised product manager or admin can route feature classifications to an existing or new empty product draft. Requester feature classifications and operational classifications remain recommendations. Runs are stored, but this is not durable LangGraph checkpointing: interrupted analysis is escalated rather than resumed mid-step. Shared facts across conversations, fact corrections, broader tool discovery, full RBAC, rate limiting and production security hardening remain incomplete. Tests use controlled model outcomes; no live LLM request was verified. Do not expose this application to untrusted users.
+The graph has an explicit API/UI entry point and invokes classification and the knowledge search tool after its current readiness checks pass. Classification remains provisional: a cited document does not prove that the model interpreted it correctly, and duplicate candidates need human verification. Bug classifications create or reuse an investigation. Automatic read-only diagnostics require `AUTO_INVESTIGATION_TARGET=collection_fixture`, the exact organisation ID in comma-separated `AUTO_INVESTIGATION_ORG_IDS`, a configured model and the opt-in sandbox worker. Otherwise a new investigation records a blocked target. This setting authorises the sample fixture for every issue in each listed organisation; do not enable it for unrelated or production issues. The `investigation-worker` consumes persistent jobs independently of the browser; it retries an unavailable sandbox at most three times only if no tool succeeded. An expired running lease escalates for review without replaying potentially completed actions. Repeated classifications reuse the latest investigation without scheduling a duplicate. An authorised product manager or admin can route feature classifications to an existing or new empty product draft. Requester feature classifications notify product managers and admins for review, or record that none is configured. Operational classifications remain provisional. Runs are stored, but this is not durable LangGraph checkpointing: interrupted analysis is escalated rather than resumed mid-step. Shared facts across conversations, fact corrections, broader tool discovery, full RBAC, rate limiting and production security hardening remain incomplete. Most automated scenarios use controlled model outcomes. The local-model request path was smoke-tested; broader live AI behaviour remains unverified. Do not expose this application to untrusted users.
 
 Module 2(C) supports an explicitly authorised, fixture-only investigation and repair path. A bounded LLM planner can choose fixed read-only sample operations, record evidence and propose an unverified cited hypothesis. An engineer can authorise up to two isolated candidate-test attempts; each patch and test result is persisted. Passing the fixture test is marked **review required**, not independently validated. Missing model credentials return `LLM_NOT_CONFIGURED`. An interrupted operation can be marked for human review after 30 minutes; an interrupted repair escalates and is never replayed automatically. No live AI-generated repair has been verified. See [the collection fixture](sandbox_collection/README.md).
 
@@ -37,7 +65,7 @@ The opt-in sandbox profile requires a separately built fixture image and a rando
 
 For the optional real-worker and PostgreSQL tests, run `docker compose --profile sandbox exec -T -e RUN_POSTGRES_TESTS=1 -e RUN_WORKER_TESTS=1 api python -m pytest -q tests/test_worker_postgres_recovery.py tests/test_postgres_integration.py tests/test_worker_integration.py`. These tests use controlled model responses and real Docker execution. They do not verify a live model or an actual process restart.
 
-Module 2(D) is an initial slice, not an autonomous product manager. The UI edits structured JSON; conflict resolution is currently API-only. LLM suggestions have not been tested with a live provider. Knowledge retrieval, dynamic clarification, stakeholder-specific approval policy, GitHub issue creation and durable product workflow recovery remain unimplemented. Review checks establish field presence, not truth, completeness of reasoning, or acceptance-criteria quality. PostgreSQL concurrency and end-to-end operation have not been verified; the application is not production-ready.
+Module 2(D) is an initial slice, not an autonomous product manager. The UI edits structured JSON; conflict resolution is currently API-only. The product workflow has been tested with controlled model responses, not a live model end to end. GitHub issue publication is available only after PRD approval and explicit staff action; it has not been verified against a real repository. Stakeholder-specific approval policy and durable product workflow recovery remain incomplete. Review checks establish field presence, not truth, completeness of reasoning, or acceptance-criteria quality. The application is not production-ready.
 
 For a new product-manager or admin-routed feature draft, the orchestrator now invokes the existing generator and saves its output as a new unapproved version. The original draft remains if generation fails; the workflow records the failure. Existing drafts are not regenerated automatically. This path has only been tested using controlled model responses, and does not itself perform capability retrieval or stakeholder approval.
 
@@ -47,7 +75,7 @@ Module 2(E) is an initial manual ownership workflow, not an autonomous agent. St
 
 Module 2(F) is an initial knowledge slice. Text sources are manually supplied; approval indicates a human status decision, not verified truth or a verified bug fix. Hybrid search requires PostgreSQL with pgvector, an available compatible embedding service and an explicitly indexed current version. It sends document text and search queries to the configured embedding provider; configure provider and data handling appropriately. On embedding or index failure the API reports an error and lexical search remains available. `EMBEDDING_MODEL` must support 1536-dimensional vectors. The pgvector migration was applied locally, but hybrid SQL and live embeddings have not been tested. Automatic issue/PRD ingestion, source-level ACLs beyond staff versus organisation, document extraction, conflict detection, freshness policies, semantic duplicate detection, feedback-driven retrieval, broader agent integrations, evaluation dataset and production hardening are not implemented. Feedback submission and review are currently API-only. Do not treat similarity as proof of relevance or duplication.
 
-Duplicate candidates can be confirmed by staff through the issue workspace after recording supporting evidence. The server requires a completed workflow that identified the candidate, checks both issues belong to the same organisation, and preserves the issue status. This is a human confirmation, not automated verification of common root cause; candidate search remains a limited title search. Operational classification uses approved knowledge search and remains provisional: a dedicated configuration inspector and deterministic policy comparison are not yet implemented.
+Duplicate candidates can be confirmed by staff through the issue workspace after recording supporting evidence. The server requires a completed workflow that identified the candidate, checks both issues belong to the same organisation, and preserves the issue status. This is a human confirmation, not automated verification of common root cause; candidate search remains a limited title search. Operational classification uses approved knowledge search and remains provisional. The staff-attested cutoff comparison below does not inspect live configuration.
 # Staff-attested operational comparisons
 
 Engineers, product managers and administrators can submit `POST /issues/{issue_id}/operational-comparisons` with `policy_document_id`, `configuration_document_id`, `observed_cutoff` and `observation_reference`. Both documents must be approved and belong to the issue's organisation; the policy category is `policy` and the configuration category is `documentation`. Each current version must contain JSON such as `{"cutoff":"19:00"}`. The comparison and evidence-version references are recorded as an issue audit event. The observation and configuration document are staff-attested, not independently verified live configuration. This endpoint does not automatically change classification or operational settings.

@@ -33,3 +33,7 @@ GitHub publication for individually approved PRD ticket drafts now has controlle
 
 Product review requests and decisions are now recorded in the issue timeline, and requesters receive an in-app decision notification. A later backend run reported 76 passed and 8 skipped, frontend build passed, and PostgreSQL product, conflict and real-worker recovery checks reported 3 passed. A real OpenAI API request returned an insufficient-credits error; live AI behaviour remains unverified.
 
+## Reviewer deployment verification
+
+An isolated `agent-review-demo` Compose project was started with generated secrets and a separate PostgreSQL volume. The free Qwen 2.5 0.5B model was run in the CPU-only Docker service using the previously downloaded model file. A temporary PostgreSQL-backed API request used the real local model and completed with `ASK_USER`; its data was rolled back. The UI login page and AI readiness endpoint were checked. The final backend suite reported 78 passed and 9 skipped, frontend type-check/build passed, and four PostgreSQL requester-routing, product, conflict and duplicate tests passed with controlled model responses. The model's first download had already been exercised outside Docker; a completely fresh machine was not tested. The reviewer demo does not enable the Docker-socket sandbox, and the live GitHub PR and full autonomous repair workflow remain unverified.
+
